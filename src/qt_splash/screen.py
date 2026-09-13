@@ -1,0 +1,404 @@
+"""Der Splash-Screen: rahmenloses, transparentes Fenster mit Pop-Animation, Text und Link."""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Sequence
+
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QParallelAnimationGroup,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSequentialAnimationGroup,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    pyqtProperty,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QCursor,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QShowEvent,
+    QTransform,
+)
+from PyQt6.QtWidgets import QWidget
+
+from .config import SplashConfig, SplashLink
+from .outlined_text import OutlinedTextBlock, TextLine
+from .paths import resource_path
+from .sources import FrameSource, SourceError, open_source
+
+log = logging.getLogger(__name__)
+
+_TEXT_ONLY_SIZE = QSize(640, 360)
+
+
+class SplashScreen(QWidget):
+    """Animierter Splash-Screen mit transparentem Hintergrund.
+
+    Beispiel::
+
+        splash = SplashScreen(
+            "Gallery Downloader",
+            version="0.41",
+            link=SplashLink("Commit 665907e", "https://github.com/…/commit/665907e…"),
+            animation="assets/splash.webp",   # relativ zum Hauptprogramm
+        )
+        splash.closed.connect(on_splash_closed)
+        splash.show_centered(main_window)
+
+    Fehlt das Medium oder ist es nicht lesbar, erscheint nur der Text und es wird
+    eine Warnung über ``logging`` ausgegeben – das Programm startet trotzdem.
+    """
+
+    closed = pyqtSignal()
+    """Wird genau einmal gesendet, wenn der Splash geschlossen wurde."""
+
+    link_activated = pyqtSignal(str)
+    """Wird mit der URL gesendet, wenn der Link angeklickt wurde."""
+
+    def __init__(
+        self,
+        program_name: str,
+        *,
+        version: str | None = None,
+        lines: Sequence[str] = (),
+        link: SplashLink | None = None,
+        animation: str | os.PathLike[str] | None = None,
+        config: SplashConfig | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        cfg = config or SplashConfig()
+        flags = Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint
+        if cfg.stay_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        super().__init__(parent, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setMouseTracking(True)
+        self.setWindowTitle(program_name)
+        self.setWindowOpacity(0.0)  # Fade-in startet bei 0 → kein Aufblitzen vor der Animation
+
+        self._config = cfg
+        self._program_name = program_name
+        self._version = version
+        self._lines = tuple(lines)
+        self._link = link
+        self._message = ""
+
+        self._pop_scale = 1.0
+        self._started = False
+        self._closing = False
+        self._closed_emitted = False
+        self._link_hovered = False
+        self._pressed_on_link = False
+        self._open_anim: QSequentialAnimationGroup | None = None
+        self._close_anim: QSequentialAnimationGroup | None = None
+        self._auto_close_timer: QTimer | None = None
+
+        self._source = self._load_source(animation)
+        if self._source is not None:
+            self.resize(self._source.size())
+            self._source.frame_changed.connect(self._on_frame_changed)
+        else:
+            self.resize(QSize(*cfg.size) if cfg.size else _TEXT_ONLY_SIZE)
+
+        self._text = OutlinedTextBlock(cfg.text_alignment, QColor(cfg.outline_color), cfg.outline_px)
+        self._rebuild_text()
+
+    # ------------------------------------------------------------------
+    # Öffentliche API
+    # ------------------------------------------------------------------
+
+    @property
+    def config(self) -> SplashConfig:
+        return self._config
+
+    def show_centered(self, parent: QWidget | None = None) -> None:
+        """Zentriert über ``parent`` bzw. auf dem Bildschirm unter dem Mauszeiger und zeigt an."""
+        if parent is not None:
+            area = parent.frameGeometry()
+            screen = parent.screen()
+        else:
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            area = screen.availableGeometry() if screen else self.geometry()
+
+        x = area.x() + (area.width() - self.width()) // 2
+        y = area.y() + (area.height() - self.height()) // 2 + self._config.vertical_offset
+        if screen is not None:
+            bounds = screen.availableGeometry()
+            if self.width() <= bounds.width():
+                x = max(bounds.left(), min(x, bounds.right() + 1 - self.width()))
+            if self.height() <= bounds.height():
+                y = max(bounds.top(), min(y, bounds.bottom() + 1 - self.height()))
+        self.move(x, y)
+        self.show()
+
+    def finish(self) -> None:
+        """Schließt den Splash mit Pop-Down-Animation. Mehrfache Aufrufe sind harmlos."""
+        if self._closing:
+            return
+        self._closing = True
+        if self._auto_close_timer is not None:
+            self._auto_close_timer.stop()
+        if self._open_anim is not None:
+            self._open_anim.stop()
+        if not self.isVisible():
+            self.close()
+            return
+
+        cfg = self._config
+        bounce = self._animation(
+            b"popScale", cfg.settle_ms, self._pop_scale, cfg.overshoot_scale, QEasingCurve.Type.InQuad
+        )
+        shrink = self._animation(
+            b"popScale", cfg.intro_ms, cfg.overshoot_scale, cfg.start_scale, QEasingCurve.Type.InCubic
+        )
+        fade = self._animation(
+            b"windowOpacity", cfg.fade_ms, self.windowOpacity(), 0.0, QEasingCurve.Type.OutQuad
+        )
+        outro = QParallelAnimationGroup(self)
+        outro.addAnimation(shrink)
+        outro.addAnimation(fade)
+
+        self._close_anim = QSequentialAnimationGroup(self)
+        self._close_anim.addAnimation(bounce)
+        self._close_anim.addAnimation(outro)
+        self._close_anim.finished.connect(self.close)
+        self._close_anim.start()
+
+    def set_message(self, text: str) -> None:
+        """Zeigt eine Statuszeile unter dem Text an, z. B. „Lade Einstellungen …“.
+
+        Läuft das Laden blockierend im GUI-Thread, danach
+        ``QApplication.processEvents()`` aufrufen, damit die Zeile gezeichnet wird.
+        """
+        self._message = text
+        self._rebuild_text()
+        self.update()
+
+    # ------------------------------------------------------------------
+    # Aufbau
+    # ------------------------------------------------------------------
+
+    def _load_source(self, animation: str | os.PathLike[str] | None) -> FrameSource | None:
+        if animation is None:
+            return None
+        path = resource_path(animation)
+        try:
+            source = open_source(path, self._config, parent=self)
+        except SourceError as exc:
+            log.warning("Splash zeigt nur Text – Medium nicht verfügbar: %s", exc)
+            return None
+        size = source.size()
+        log.info(
+            "Splash-Medium geladen: %s (%s, %d Frames, %dx%d px)",
+            path, type(source).__name__, source.frame_count(), size.width(), size.height(),
+        )
+        return source
+
+    def _rebuild_text(self) -> None:
+        cfg = self._config
+        base = QFont(cfg.font_family) if cfg.font_family else QFont(QGuiApplication.font())
+        base.setPointSizeF(cfg.font_size_pt)
+        base.setBold(cfg.bold)
+        title = QFont(base)
+        title.setPointSizeF(cfg.font_size_pt * cfg.title_scale)
+        small = QFont(base)
+        small.setPointSizeF(cfg.font_size_pt * cfg.message_scale)
+        small.setBold(False)
+        color = QColor(cfg.text_color)
+
+        lines = [TextLine(self._program_name, title, color)]
+        if self._version:
+            lines.append(TextLine(cfg.version_format.format(version=self._version), base, color))
+        lines += [TextLine(text, base, color) for text in self._lines]
+        if self._link is not None:
+            lines.append(TextLine(self._link.text, base, QColor(cfg.link_color), is_link=True))
+        if self._message:
+            lines.append(TextLine(self._message, small, color))
+        self._text.set_lines(lines)
+
+    # ------------------------------------------------------------------
+    # Geometrie
+    # ------------------------------------------------------------------
+
+    def _get_pop_scale(self) -> float:
+        return self._pop_scale
+
+    def _set_pop_scale(self, value: float) -> None:
+        self._pop_scale = value
+        self.update()
+
+    popScale = pyqtProperty(float, fget=_get_pop_scale, fset=_set_pop_scale)
+
+    def _media_rect(self) -> QRectF:
+        """Zeichenfläche des Bildes, um den Mittelpunkt mit ``popScale`` skaliert."""
+        w = self.width() * self._pop_scale
+        h = self.height() * self._pop_scale
+        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+
+    def _text_transform(self) -> QTransform:
+        """Block-Koordinaten des Textes → Widget-Koordinaten (skaliert mit der Pop-Animation)."""
+        rect = self._media_rect()
+        nx, ny = self._config.text_position
+        transform = QTransform()
+        transform.translate(rect.x() + nx * rect.width(), rect.y() + ny * rect.height())
+        transform.scale(self._pop_scale, self._pop_scale)
+        return transform
+
+    def _link_hit_rect(self) -> QRectF | None:
+        rect = self._text.link_rect()
+        return None if rect is None else self._text_transform().mapRect(rect)
+
+    def _is_over_link(self, pos: QPointF) -> bool:
+        rect = self._link_hit_rect()
+        return rect is not None and rect.contains(pos)
+
+    # ------------------------------------------------------------------
+    # Animation
+    # ------------------------------------------------------------------
+
+    def _animation(
+        self, prop: bytes, duration_ms: int, start: float, end: float, curve: QEasingCurve.Type
+    ) -> QPropertyAnimation:
+        anim = QPropertyAnimation(self, prop, self)
+        anim.setDuration(duration_ms)
+        anim.setStartValue(start)
+        anim.setEndValue(end)
+        anim.setEasingCurve(curve)
+        return anim
+
+    def _start_open_animation(self) -> None:
+        """Fade-in + Pop von Start-Scale über Overshoot auf 100 %."""
+        cfg = self._config
+        self.setWindowOpacity(0.0)
+        self._set_pop_scale(cfg.start_scale)
+
+        intro = QParallelAnimationGroup(self)
+        intro.addAnimation(self._animation(b"windowOpacity", cfg.fade_ms, 0.0, 1.0, QEasingCurve.Type.InQuad))
+        intro.addAnimation(
+            self._animation(b"popScale", cfg.intro_ms, cfg.start_scale, cfg.overshoot_scale, QEasingCurve.Type.OutCubic)
+        )
+        settle = self._animation(b"popScale", cfg.settle_ms, cfg.overshoot_scale, 1.0, QEasingCurve.Type.OutQuad)
+
+        self._open_anim = QSequentialAnimationGroup(self)
+        self._open_anim.addAnimation(intro)
+        self._open_anim.addAnimation(settle)
+        self._open_anim.start()
+
+    # ------------------------------------------------------------------
+    # Qt-Events
+    # ------------------------------------------------------------------
+
+    def showEvent(self, event: QShowEvent | None) -> None:
+        super().showEvent(event)
+        if self._started:
+            return
+        self._started = True
+        if self._source is not None:
+            self._source.start()
+        self._start_open_animation()
+        if self._config.auto_close_ms is not None:
+            self._auto_close_timer = QTimer(self)
+            self._auto_close_timer.setSingleShot(True)
+            self._auto_close_timer.timeout.connect(self.finish)
+            self._auto_close_timer.start(self._config.auto_close_ms)
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        if self._source is not None:
+            self._source.stop()
+        if self._auto_close_timer is not None:
+            self._auto_close_timer.stop()
+        super().closeEvent(event)
+        if (event is None or event.isAccepted()) and not self._closed_emitted:
+            self._closed_emitted = True
+            self.closed.emit()
+
+    def paintEvent(self, event: QPaintEvent | None) -> None:
+        painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        if self._source is not None:
+            image = self._source.current_image()
+            if not image.isNull():
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawImage(self._media_rect(), image)
+
+        painter.setTransform(self._text_transform())
+        self._text.paint(painter, link_hovered=self._link_hovered)
+        painter.end()
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None:
+            self._set_link_hovered(self._is_over_link(event.position()))
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent | None) -> None:
+        self._set_link_hovered(False)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            return
+        event.accept()
+        self._pressed_on_link = (
+            event.button() == Qt.MouseButton.LeftButton and self._is_over_link(event.position())
+        )
+        # Ein Klick auf den Link darf den Splash nicht schon beim Drücken schließen.
+        if not self._pressed_on_link and self._config.close_on_click:
+            self.finish()
+
+    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            return
+        event.accept()
+        if (
+            self._pressed_on_link
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._is_over_link(event.position())
+        ):
+            self._activate_link()
+        self._pressed_on_link = False
+
+    # ------------------------------------------------------------------
+    # Intern
+    # ------------------------------------------------------------------
+
+    def _on_frame_changed(self, _index: int) -> None:
+        self.update()
+
+    def _set_link_hovered(self, hovered: bool) -> None:
+        if hovered == self._link_hovered:
+            return
+        self._link_hovered = hovered
+        if hovered:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    def _activate_link(self) -> None:
+        if self._link is None:
+            return
+        url = self._link.url
+        self.link_activated.emit(url)
+        if self._config.open_links and not QDesktopServices.openUrl(QUrl(url)):
+            log.warning("Link konnte nicht geöffnet werden: %s", url)
+        if self._config.close_on_link:
+            self.finish()

@@ -1,9 +1,19 @@
-output
-*.db
-*.pyc
+# Python / Build
 __pycache__/
-/testing.py
-/output/
-/*.gitmodules
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Lokale Demo-Assets – Bilder und Videos gehören ins Hauptprogramm, nicht in dieses Modul
 /assets/
-/assets/splashvid/
+
+# Sonstiges
+output
+/output/
+*.db
+/testing.py
+/*.gitmodules

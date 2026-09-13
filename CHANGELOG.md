@@ -1,0 +1,32 @@
+# Changelog
+
+Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
+
+## [1.0.0] – unveröffentlicht
+
+Umbau zu einem installierbaren Paket. **Nicht kompatibel** mit den alten Dateien, siehe README, Abschnitt „Umstieg“.
+
+### Geändert
+- Paket heißt `qt_splash` (pip: `qt-splash`), Code liegt unter `src/`, installierbar per `pip install`.
+- `splash.py`, `splash_video.py` und `splash_video_webP.py` sind zu einer Klasse `SplashScreen` zusammengeführt. Die Bildquelle (WebP/GIF, Standbild, PNG-Ordner) ergibt sich aus `animation`.
+- Konstruktor: `SplashScreen(program_name, *, version, lines, link, animation, config, parent)` statt `SplashScreen(build_info)`.
+- Alle Einstellungen über `SplashConfig` statt Modul-Konstanten.
+- Assets kommen aus dem Hauptprogramm. Relative Pfade werden immer gegen dessen Basisordner aufgelöst (`resource_path`), das Modul enthält keine Bilder oder Videos mehr.
+- Textposition relativ zum Bild (`text_position`, `text_alignment`) statt in px. Der Text skaliert mit der Pop-Animation.
+- QMovie hält standardmäßig keine dekodierten Frames mehr im RAM (vorher etwa 530 MB bei 145 Frames mit 960×960).
+- `print` ersetzt durch `logging`. Fehlende Medien führen zu einer Warnung und einem Splash nur mit Text.
+- Systemschrift statt fest eingetragener „Segoe UI“.
+- Fenstertyp `Qt.SplashScreen`: kein Taskleisten-Eintrag.
+- `assets_helper/` → `tools/`.
+
+### Neu
+- Klickbarer Link (`SplashLink`) mit Hover-Unterstreichung und Hand-Cursor. Nur http(s) erlaubt.
+- Signale `closed` und `link_activated(str)`, Methoden `finish()` und `set_message()`, Option `auto_close_ms`.
+- `show_centered()` ohne Parent zentriert auf dem Bildschirm unter dem Mauszeiger und bleibt innerhalb des sichtbaren Bereichs.
+- `qt_splash.buildinfo`: schreibt Commit, Remote-URL und Build-Zeit beim Build in ein Modul (`python -m qt_splash.buildinfo`) und liest sie zur Laufzeit (`load`).
+- Beispiel `examples/demo.py`, Tests mit pytest-qt, `py.typed`.
+
+### Behoben
+- `from utils import resource_path` schlug als Paket fehl oder lud still die `utils.py` des Hauptprogramms.
+- Ungültige Escape-Sequenz `\s` im Asset-Pfad (`SyntaxWarning`, künftig `SyntaxError`).
+- Doppeltes Skalieren jedes Frames (beim Laden und beim Zeichnen).

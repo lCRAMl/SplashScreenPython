@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qt-splash"
+dynamic = ["version"]
+description = "Animierter, transparenter Splash-Screen (WebP, GIF, PNG-Sequenz) für PyQt6-Anwendungen"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "lCRAMl" }]
+dependencies = ["PyQt6>=6.5"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Framework :: PyQt",
+    "Environment :: X11 Applications :: Qt",
+    "Topic :: Software Development :: User Interfaces",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+tools = ["Pillow>=10"]
+test = ["pytest>=8", "pytest-qt>=4.4", "Pillow>=10"]
+
+[project.urls]
+Repository = "https://github.com/lCRAMl/SplashScreenPython"
+Changelog = "https://github.com/lCRAMl/SplashScreenPython/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = { attr = "qt_splash.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+qt_splash = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
