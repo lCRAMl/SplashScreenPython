@@ -6,6 +6,7 @@ Animierter, transparenter Splash-Screen für PyQt6-Anwendungen.
 - Hintergrund: **animiertes WebP/GIF**, **Standbild** (PNG, JPG …) oder **Ordner mit PNG-Frames**, jeweils mit Alpha-Kanal
 - Programmname, Version, beliebige Zusatzzeilen und eine Statuszeile, schwarz mit weißer Kontur
 - **Klickbarer Link**, z. B. auf den Git-Commit, aus dem das Programm gebaut wurde
+- **Text folgt einem Bildpunkt im Video**, festgelegt mit dem Tracking-Editor (`tools/track_editor.py`)
 - Alle Einstellungen über `SplashConfig`; am Modul selbst muss nichts geändert werden
 - Bilder und Videos liegen **im Hauptprogramm**. Das Modul enthält keine Assets.
 
@@ -157,7 +158,62 @@ splash = SplashScreen("Gallery Downloader", version="0.41", link=link, animation
 
 ---
 
-## 5. Splash beim Programmstart, vor dem Hauptfenster
+## 5. Text folgt einem Bildpunkt (Tracking)
+
+Der ganze Textblock (samt Link-Klickfläche) kann einem Punkt im Video folgen, z. B. einer Karte, die jemand in der Hand hält. Der Text verschiebt sich dabei, bleibt aber waagerecht und gleich groß.
+
+### a) Punkt im Editor festlegen
+
+```powershell
+pip install -e ".[tools]"            # OpenCV, numpy, scipy – nur für den Editor
+python tools/track_editor.py assets/splash.webp
+```
+
+1. **Punkt setzen (Modus P):** In einem gut sichtbaren Frame auf den Bildpunkt klicken. Das ist ein *Keyframe*. Von dort wird automatisch vorwärts und rückwärts getrackt.
+2. **Patch-Radius:** Das gestrichelte Quadrat ist der Bildausschnitt, der wiedererkannt wird. Er sollte Struktur enthalten (Kanten, Logo). Auf glatten Flächen warnt der Editor und schlägt einen größeren Radius vor.
+3. **Zeitleiste prüfen:** Grün heißt sicher getrackt, rot unsicher. In roten Frames den Punkt einfach nachziehen; jede Korrektur wird ein weiterer Keyframe, und das Tracking läuft neu. `Entf` löscht den Keyframe im aktuellen Frame, `Bild↑/↓` springt zwischen Keyframes.
+4. **Glättung:** Der Regler entfernt Zittern (±N Frames). Keyframes bleiben dabei exakt.
+5. **Text platzieren (Modus T oder Shift gedrückt halten):** Den Vorschautext an die gewünschte Stelle ziehen, das setzt den Offset zum Punkt. *Anker am Punkt* legt fest, welcher Punkt des Textblocks dort sitzt.
+6. **Speichern (Strg+S)** schreibt `splash.track.json` neben das Medium.
+7. **„SplashConfig-Code kopieren“** liefert `font_size_pt` und `text_alignment` passend zur Vorschau.
+
+Die Vorschau zeichnet mit denselben Funktionen wie der Splash. Sie stimmt aber nur, wenn Schriftgröße und Anker im Programm gleich eingestellt sind und das Medium in Originalgröße angezeigt wird (`SplashConfig.size=None`).
+
+### b) Im Programm
+
+Nichts weiter zu tun: Liegt `splash.track.json` neben `splash.webp`, folgt der Text automatisch.
+
+```python
+splash = SplashScreen(
+    "Gallery Downloader", version="0.41", link=link,
+    animation="assets/splash.webp",                 # findet assets/splash.track.json
+    config=SplashConfig(font_size_pt=14, text_alignment=Qt.AlignmentFlag.AlignCenter),  # aus dem Editor kopiert
+)
+```
+
+- **Andere Datei:** `SplashScreen(..., tracking="assets/anderes.track.json")`
+- **Abschalten:** `SplashConfig(follow_tracking=False)`. Dann gilt wieder `text_position`.
+- **Passt die Frame-Anzahl nicht zum Medium** (z. B. Video neu exportiert), wird die Datei mit einer Warnung ignoriert und der Text bleibt an `text_position`. Im Editor öffnen, prüfen, speichern.
+- **Laufzeit:** Pro Frame wird nur ein Punkt nachgeschlagen, es kommen keine neuen Abhängigkeiten dazu.
+
+### Dateiformat `*.track.json`
+
+```json
+{
+  "format": "qt_splash-track",
+  "version": 1,
+  "frame_count": 145,
+  "offset": [0.0, -0.05],
+  "points": [[0.354167, 0.75], [0.354056, 0.749894], "…"],
+  "editor": { "keyframes": { "0": [0.354167, 0.75] }, "radius": 90, "smoothing": 3, "preview": { "…": "…" } }
+}
+```
+
+`points` enthält einen bereits geglätteten Punkt pro Frame, `offset` ist der Abstand des Textankers zum Punkt. Beide Werte sind relativ zur Bildgröße (0..1), damit sie auch bei `SplashConfig.size` passen. `editor` braucht nur der Editor zum Weiterbearbeiten.
+
+---
+
+## 6. Splash beim Programmstart, vor dem Hauptfenster
 
 ```python
 app = QApplication(sys.argv)
@@ -183,7 +239,7 @@ Die Animation läuft nur, solange die Event-Loop läuft. Lange Ladevorgänge geh
 
 ---
 
-## 6. Konfiguration (`SplashConfig`)
+## 7. Konfiguration (`SplashConfig`)
 
 Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich; Varianten erzeugt `dataclasses.replace(config, feld=wert)`.
 
@@ -200,7 +256,8 @@ Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich;
 | `loop` | `True` | Endlosschleife (auch wenn die Datei etwas anderes vorgibt) |
 | `cache_all_frames` | `False` | alle dekodierten Frames im RAM halten |
 | `png_fps` / `png_buffer_frames` | `30` / `90` | nur PNG-Sequenzen |
-| `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1) |
+| `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1); mit Tracking-Datei ersetzt durch Punkt + Offset |
+| `follow_tracking` | `True` | `*.track.json` verwenden, falls vorhanden (Abschnitt 5) |
 | `text_alignment` | `AlignHCenter \| AlignTop` | welcher Punkt des Textblocks am Anker sitzt, und Ausrichtung der Zeilen |
 | `font_family` | `None` | `None` = Systemschrift |
 | `font_size_pt` / `bold` | `20` / `True` | Grundschrift |
@@ -215,7 +272,7 @@ Die Textposition skaliert mit dem Bild und macht die Pop-Animation mit.
 
 ---
 
-## 7. API
+## 8. API
 
 ```python
 SplashScreen(
@@ -225,6 +282,7 @@ SplashScreen(
     lines: Sequence[str] = (),          # Zusatzzeilen, z. B. "© 2026 …"
     link: SplashLink | None = None,
     animation: str | PathLike | None = None,
+    tracking: str | PathLike | None = None,   # None = <animation>.track.json, falls vorhanden
     config: SplashConfig | None = None,
     parent: QWidget | None = None,
 )
@@ -242,20 +300,20 @@ Reihenfolge der Zeilen: Programmname, Version, `lines`, Link, Statuszeile.
 | Signal `closed()` | genau einmal, sobald der Splash zu ist |
 | Signal `link_activated(str)` | URL des angeklickten Links |
 
-Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, `SourceError`, `qt_splash.buildinfo`.
+Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, `SourceError`, `TrackData`, `TrackError`, `load_track`, `save_track`, `sidecar_path`, `qt_splash.buildinfo`.
 
 ---
 
-## 8. PyInstaller
+## 9. PyInstaller
 
-- **Assets mitgeben:** `--add-data "assets;assets"` (Windows) bzw. `datas=[("assets", "assets")]` in der `.spec`. Der Pfad `animation="assets/splash.webp"` funktioniert dann unverändert.
+- **Assets mitgeben:** `--add-data "assets;assets"` (Windows) bzw. `datas=[("assets", "assets")]` in der `.spec`. Der Pfad `animation="assets/splash.webp"` funktioniert dann unverändert, und eine `splash.track.json` im selben Ordner kommt automatisch mit.
 - **Build-Info:** Vor PyInstaller `python -m qt_splash.buildinfo …` ausführen und `_build_info` statisch importieren (siehe Abschnitt 4).
 - **WebP:** Die Qt-Plugins (`imageformats/qwebp.dll`) bündelt PyInstaller automatisch mit. Wenn der Splash in der EXE nur Text zeigt, steht die Ursache in der Log-Warnung.
 - `qt_splash` selbst braucht keine Datendateien und kein `--collect-data`. Editierbare Installationen (`pip install -e`) findet PyInstaller ebenfalls.
 
 ---
 
-## 9. Umstieg von der alten Version (Ordner `SplashScreenPython/`)
+## 10. Umstieg von der alten Version (Ordner `SplashScreenPython/`)
 
 | vorher | jetzt |
 |---|---|
@@ -269,7 +327,7 @@ Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, 
 
 ---
 
-## 10. Entwicklung
+## 11. Entwicklung
 
 ```powershell
 python -m venv .venv
@@ -278,7 +336,7 @@ pip install -e ".[test,tools]"
 pytest
 ```
 
-Demo (spielt das Hauptprogramm):
+Demo (spielt das Hauptprogramm; eine `*.track.json` neben dem Medium wird mitbenutzt):
 
 ```powershell
 python examples/demo.py                                    # assets/splash.png
@@ -286,11 +344,19 @@ python examples/demo.py assets/splashvid/meine_animation.webp
 python examples/demo.py --message --auto-close 4000 --no-host
 ```
 
+Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
+
+| Datei | Zweck |
+|---|---|
+| `track_editor.py` | Tracking-Editor (Abschnitt 5) |
+| `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |
+| `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP |
+
 **Release:** `__version__` in `src/qt_splash/__init__.py` erhöhen, `CHANGELOG.md` ergänzen, committen und taggen:
 
 ```powershell
-git tag -a v1.0.0 -m "qt_splash 1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "qt_splash 1.1.0"
+git push origin v1.1.0
 ```
 
 Der Ordner `assets/` im Repo ist nur lokales Demo-Material und wird nicht mit dem Paket ausgeliefert.

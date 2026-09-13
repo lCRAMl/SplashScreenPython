@@ -10,17 +10,23 @@ from .config import SplashConfig, SplashLink
 from .paths import app_base_dir, resource_path
 from .screen import SplashScreen
 from .sources import SourceError
+from .tracking import TrackData, TrackError, load_track, save_track, sidecar_path
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "SourceError",
     "SplashConfig",
     "SplashLink",
     "SplashScreen",
+    "TrackData",
+    "TrackError",
     "__version__",
     "app_base_dir",
+    "load_track",
     "resource_path",
+    "save_track",
+    "sidecar_path",
 ]
 
 # Bibliotheks-Konvention: Ausgabe steuert das Hauptprogramm über logging.basicConfig & Co.

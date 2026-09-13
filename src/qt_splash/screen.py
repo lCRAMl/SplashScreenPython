@@ -23,10 +23,8 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QCloseEvent,
-    QColor,
     QCursor,
     QDesktopServices,
-    QFont,
     QGuiApplication,
     QMouseEvent,
     QPainter,
@@ -37,9 +35,10 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 from .config import SplashConfig, SplashLink
-from .outlined_text import OutlinedTextBlock, TextLine
+from .outlined_text import OutlinedTextBlock, build_text_lines
 from .paths import resource_path
 from .sources import FrameSource, SourceError, open_source
+from .tracking import TrackData, TrackError, load_track, sidecar_path
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +61,10 @@ class SplashScreen(QWidget):
 
     Fehlt das Medium oder ist es nicht lesbar, erscheint nur der Text und es wird
     eine Warnung über ``logging`` ausgegeben – das Programm startet trotzdem.
+
+    Liegt neben dem Medium eine ``*.track.json`` (siehe ``tools/track_editor.py``),
+    folgt der Text dem darin gespeicherten Bildpunkt. ``tracking=`` gibt eine
+    andere Datei an, ``SplashConfig(follow_tracking=False)`` schaltet es ab.
     """
 
     closed = pyqtSignal()
@@ -78,6 +81,7 @@ class SplashScreen(QWidget):
         lines: Sequence[str] = (),
         link: SplashLink | None = None,
         animation: str | os.PathLike[str] | None = None,
+        tracking: str | os.PathLike[str] | None = None,
         config: SplashConfig | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -109,14 +113,16 @@ class SplashScreen(QWidget):
         self._close_anim: QSequentialAnimationGroup | None = None
         self._auto_close_timer: QTimer | None = None
 
+        self._frame_index = 0
         self._source = self._load_source(animation)
         if self._source is not None:
             self.resize(self._source.size())
             self._source.frame_changed.connect(self._on_frame_changed)
         else:
             self.resize(QSize(*cfg.size) if cfg.size else _TEXT_ONLY_SIZE)
+        self._track = self._load_track(animation, tracking)
 
-        self._text = OutlinedTextBlock(cfg.text_alignment, QColor(cfg.outline_color), cfg.outline_px)
+        self._text = OutlinedTextBlock.from_config(cfg)
         self._rebuild_text()
 
     # ------------------------------------------------------------------
@@ -210,27 +216,39 @@ class SplashScreen(QWidget):
         )
         return source
 
-    def _rebuild_text(self) -> None:
-        cfg = self._config
-        base = QFont(cfg.font_family) if cfg.font_family else QFont(QGuiApplication.font())
-        base.setPointSizeF(cfg.font_size_pt)
-        base.setBold(cfg.bold)
-        title = QFont(base)
-        title.setPointSizeF(cfg.font_size_pt * cfg.title_scale)
-        small = QFont(base)
-        small.setPointSizeF(cfg.font_size_pt * cfg.message_scale)
-        small.setBold(False)
-        color = QColor(cfg.text_color)
+    def _load_track(
+        self, animation: str | os.PathLike[str] | None, tracking: str | os.PathLike[str] | None
+    ) -> TrackData | None:
+        if not self._config.follow_tracking or (tracking is None and animation is None):
+            return None
+        path = resource_path(tracking) if tracking is not None else sidecar_path(resource_path(animation))
+        if tracking is None and not path.is_file():
+            return None  # keine Tracking-Datei neben dem Medium – statischer Text
+        try:
+            track = load_track(path)
+        except TrackError as exc:
+            log.warning("Tracking ignoriert: %s", exc)
+            return None
+        frames = self._source.frame_count() if self._source is not None else 0
+        if track.frame_count != frames:
+            log.warning(
+                "Tracking ignoriert: %s hat %d Frames, das Medium %d", path, track.frame_count, frames
+            )
+            return None
+        log.info("Text folgt Tracking: %s", path)
+        return track
 
-        lines = [TextLine(self._program_name, title, color)]
-        if self._version:
-            lines.append(TextLine(cfg.version_format.format(version=self._version), base, color))
-        lines += [TextLine(text, base, color) for text in self._lines]
-        if self._link is not None:
-            lines.append(TextLine(self._link.text, base, QColor(cfg.link_color), is_link=True))
-        if self._message:
-            lines.append(TextLine(self._message, small, color))
-        self._text.set_lines(lines)
+    def _rebuild_text(self) -> None:
+        self._text.set_lines(
+            build_text_lines(
+                self._config,
+                self._program_name,
+                version=self._version,
+                lines=self._lines,
+                link_text=self._link.text if self._link is not None else None,
+                message=self._message,
+            )
+        )
 
     # ------------------------------------------------------------------
     # Geometrie
@@ -254,7 +272,10 @@ class SplashScreen(QWidget):
     def _text_transform(self) -> QTransform:
         """Block-Koordinaten des Textes → Widget-Koordinaten (skaliert mit der Pop-Animation)."""
         rect = self._media_rect()
-        nx, ny = self._config.text_position
+        if self._track is not None:
+            nx, ny = self._track.anchor(self._frame_index)
+        else:
+            nx, ny = self._config.text_position
         transform = QTransform()
         transform.translate(rect.x() + nx * rect.width(), rect.y() + ny * rect.height())
         transform.scale(self._pop_scale, self._pop_scale)
@@ -380,7 +401,11 @@ class SplashScreen(QWidget):
     # Intern
     # ------------------------------------------------------------------
 
-    def _on_frame_changed(self, _index: int) -> None:
+    def _on_frame_changed(self, index: int) -> None:
+        self._frame_index = index
+        if self._track is not None and self.underMouse():
+            # Der Link wandert unter dem stehenden Mauszeiger hindurch
+            self._set_link_hovered(self._is_over_link(QPointF(self.mapFromGlobal(QCursor.pos()))))
         self.update()
 
     def _set_link_hovered(self, hovered: bool) -> None:

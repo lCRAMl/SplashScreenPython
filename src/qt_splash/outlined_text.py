@@ -12,7 +12,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen
+
+from .config import SplashConfig
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,37 @@ class TextLine:
     font: QFont
     color: QColor
     is_link: bool = False
+
+
+def build_text_lines(
+    config: SplashConfig,
+    program_name: str,
+    *,
+    version: str | None = None,
+    lines: Sequence[str] = (),
+    link_text: str | None = None,
+    message: str = "",
+) -> list[TextLine]:
+    """Zeilen in Splash-Reihenfolge: Name, Version, Zusatzzeilen, Link, Statuszeile."""
+    base = QFont(config.font_family) if config.font_family else QFont(QGuiApplication.font())
+    base.setPointSizeF(config.font_size_pt)
+    base.setBold(config.bold)
+    title = QFont(base)
+    title.setPointSizeF(config.font_size_pt * config.title_scale)
+    small = QFont(base)
+    small.setPointSizeF(config.font_size_pt * config.message_scale)
+    small.setBold(False)
+    color = QColor(config.text_color)
+
+    result = [TextLine(program_name, title, color)]
+    if version:
+        result.append(TextLine(config.version_format.format(version=version), base, color))
+    result += [TextLine(text, base, color) for text in lines]
+    if link_text:
+        result.append(TextLine(link_text, base, QColor(config.link_color), is_link=True))
+    if message:
+        result.append(TextLine(message, small, color))
+    return result
 
 
 @dataclass(frozen=True)
@@ -33,6 +66,10 @@ class _LaidOutLine:
 
 class OutlinedTextBlock:
     _LINK_PADDING = 4.0  # zusätzliche Klickfläche um den Link-Text (px)
+
+    @classmethod
+    def from_config(cls, config: SplashConfig) -> OutlinedTextBlock:
+        return cls(config.text_alignment, QColor(config.outline_color), config.outline_px)
 
     def __init__(self, alignment: Qt.AlignmentFlag, outline_color: QColor, outline_px: float) -> None:
         self._alignment = alignment

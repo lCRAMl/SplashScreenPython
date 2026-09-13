@@ -2,6 +2,18 @@
 
 Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
+## [1.1.0] – unveröffentlicht
+
+### Neu
+- **Text folgt einem Bildpunkt im Video.** Eine `*.track.json` neben dem Medium wird automatisch gefunden; alternativ `SplashScreen(tracking=…)`, abschaltbar mit `SplashConfig(follow_tracking=False)`. Der ganze Textblock samt Link-Klickfläche wandert mit; zur Laufzeit ohne neue Abhängigkeiten.
+- `qt_splash.tracking`: `TrackData`, `load_track`, `save_track`, `sidecar_path`, `TrackError`.
+- `tools/track_editor.py`: Tracking-Editor. Startpunkt in beliebigem Frame setzen, automatisches ECC-Patch-Tracking vorwärts/rückwärts, Korrektur per Keyframes, Zeitleiste mit Tracking-Qualität, Glättung (Savitzky-Golay, Keyframes bleiben exakt), Textvorschau mit verschiebbarem Offset, SplashConfig-Code in die Zwischenablage.
+- `tools/tracking_core.py`: Tracking-Verfahren ohne GUI, mit Tests.
+
+### Geändert
+- Extra `tools` enthält jetzt auch `opencv-python`, `numpy` und `scipy`.
+- `build_text_lines()` und `OutlinedTextBlock.from_config()` gemeinsam für Splash und Editor; `sources.natural_sort_key` / `png_sequence_files` sind öffentlich.
+
 ## [1.0.0] – unveröffentlicht
 
 Umbau zu einem installierbaren Paket. **Nicht kompatibel** mit den alten Dateien, siehe README, Abschnitt „Umstieg“.

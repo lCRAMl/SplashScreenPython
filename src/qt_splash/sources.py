@@ -141,9 +141,14 @@ class MovieSource(FrameSource):
             self._movie.start()
 
 
-def _natural_sort_key(path: Path) -> list[int | str]:
+def natural_sort_key(path: Path) -> list[int | str]:
     """Sortiert 'frame_2.png' vor 'frame_10.png'."""
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", path.name)]
+
+
+def png_sequence_files(folder: Path) -> list[Path]:
+    """PNG-Frames eines Ordners in Abspielreihenfolge."""
+    return sorted(folder.glob("*.png"), key=natural_sort_key)
 
 
 class PngSequenceSource(FrameSource):
@@ -152,7 +157,7 @@ class PngSequenceSource(FrameSource):
     _KEEP_BEHIND = 5  # Frames hinter dem Abspielkopf, die im Puffer bleiben
 
     def __init__(self, folder: Path, config: SplashConfig, parent: QObject | None = None) -> None:
-        files = sorted(folder.glob("*.png"), key=_natural_sort_key)
+        files = png_sequence_files(folder)
         if not files:
             raise SourceError(f"Keine PNG-Dateien im Ordner: {folder}")
         reader = QImageReader(str(files[0]))

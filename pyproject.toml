@@ -19,8 +19,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-tools = ["Pillow>=10"]
-test = ["pytest>=8", "pytest-qt>=4.4", "Pillow>=10"]
+# Nur für tools/ (WebP-Konverter, Tracking-Editor) – das Paket selbst braucht nur PyQt6
+tools = ["Pillow>=10", "opencv-python>=4.8", "numpy>=1.24", "scipy>=1.10"]
+test = ["pytest>=8", "pytest-qt>=4.4", "Pillow>=10", "opencv-python>=4.8", "numpy>=1.24", "scipy>=1.10"]
 
 [project.urls]
 Repository = "https://github.com/lCRAMl/SplashScreenPython"
@@ -37,3 +38,4 @@ qt_splash = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tools"]
