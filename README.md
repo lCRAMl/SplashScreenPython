@@ -350,7 +350,7 @@ Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 |---|---|
 | `track_editor.py` | Tracking-Editor (Abschnitt 5) |
 | `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |
-| `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP |
+| `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP; Fortschritt pro encodiertem Frame mit Restzeit, abbrechbar |
 
 **Release:** `__version__` in `src/qt_splash/__init__.py` erhöhen, `CHANGELOG.md` ergänzen, committen und taggen:
 

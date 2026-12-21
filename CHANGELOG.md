@@ -9,10 +9,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - `qt_splash.tracking`: `TrackData`, `load_track`, `save_track`, `sidecar_path`, `TrackError`.
 - `tools/track_editor.py`: Tracking-Editor. Startpunkt in beliebigem Frame setzen, automatisches ECC-Patch-Tracking vorwärts/rückwärts, Korrektur per Keyframes, Zeitleiste mit Tracking-Qualität, Glättung (Savitzky-Golay, Keyframes bleiben exakt), Textvorschau mit verschiebbarem Offset, SplashConfig-Code in die Zwischenablage.
 - `tools/tracking_core.py`: Tracking-Verfahren ohne GUI, mit Tests.
+- `tools/convert_png_sequence_to_webp.py`: Der Fortschritt beim Encodieren wird pro Frame gezählt statt nur als pulsierender Balken. Restzeit (ab Frame 18, gemessen auf etwa ±7 % genau), Status-Box mit aktuellem Frame, Tempo, vergangener Zeit und voraussichtlicher Uhrzeit, Fortschritt im Fenstertitel, Meilensteine und Dauer im Log. Neuer Button „Abbrechen“.
 
 ### Geändert
 - Extra `tools` enthält jetzt auch `opencv-python`, `numpy` und `scipy`.
 - `build_text_lines()` und `OutlinedTextBlock.from_config()` gemeinsam für Splash und Editor; `sources.natural_sort_key` / `png_sequence_files` sind öffentlich.
+
+### Behoben
+- `tools/convert_png_sequence_to_webp.py` schreibt zuerst in eine Temp-Datei. Eine vorhandene Ziel-.webp bleibt bei Abbruch oder Fehler erhalten; vorher hat Pillow sie schon beim Start geleert.
 
 ## [1.0.0] – unveröffentlicht
 
