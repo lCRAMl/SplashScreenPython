@@ -77,6 +77,68 @@ class ColorEdit(QWidget):
             self.set_text(color.name())
 
 
+class SampleText(QWidget):
+    """Name, Version, Zusatzzeile, Link-Text – im Tab „Text & Look“ und im Tab „Splash“ dieselben Werte.
+
+    Beim Build kommen sie aus der Build-Info; hier sind sie Beispiel für Vorschau und Testlauf.
+    Eine leere Zusatzzeile steht für die Build-Zeit (Platzhalter = jetzt).
+    """
+
+    changed = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.name_edit, self.version_edit = QLineEdit(), QLineEdit()
+        self.line_edit, self.link_edit = QLineEdit(), QLineEdit()
+        self.line_edit.setPlaceholderText(datetime.now().strftime("%Y-%m-%d %H:%M"))
+        self.line_edit.setToolTip("Leer = Build-Zeit (hier: jetzt)")
+        self._loading = False
+        for label, edit in (("Name:", self.name_edit), ("Version:", self.version_edit),
+                            ("Zusatzzeile:", self.line_edit), ("Link-Text:", self.link_edit)):
+            edit.textChanged.connect(self._edited)
+            form.addRow(label, edit)
+        self.set_sample(DEFAULT_SAMPLE)
+
+    def sample(self) -> dict[str, str]:
+        return {"name": self.name_edit.text(), "version": self.version_edit.text(),
+                "line": self.line_edit.text(), "link": self.link_edit.text()}
+
+    def set_sample(self, sample: dict[str, Any] | None) -> None:
+        """Werte setzen, ohne ``changed`` zu melden; fehlende Felder bekommen den Standard."""
+        merged = {**DEFAULT_SAMPLE, **{k: str(v) for k, v in (sample or {}).items() if k in DEFAULT_SAMPLE}}
+        if merged == self.sample():
+            return
+        self._loading = True
+        try:
+            self.name_edit.setText(merged["name"])
+            self.version_edit.setText(merged["version"])
+            self.line_edit.setText(merged["line"])
+            self.link_edit.setText(merged["link"])
+        finally:
+            self._loading = False
+
+    def content(self, version_format: str = "Version {version}") -> TextContent:
+        """Der Text, wie ihn der Build rechnen würde. :raises ValueError: Versions-Format kaputt."""
+        try:
+            version_format.format(version="1.0")
+        except (KeyError, IndexError, ValueError) as exc:
+            raise ValueError(f"Versions-Format {version_format!r} geht nicht – Platzhalter ist {{version}}") from exc
+        line = self.line_edit.text().strip() or self.line_edit.placeholderText()
+        return TextContent(
+            self.name_edit.text().strip() or "Programm",
+            self.version_edit.text().strip() or None,
+            (line,) if line else (),
+            self.link_edit.text().strip() or None,
+            version_format,
+        )
+
+    def _edited(self, *_: object) -> None:
+        if not self._loading:
+            self.changed.emit()
+
+
 class LookPanel(QScrollArea):
     """Alle Einstellungen für den gerechneten Text. Meldet jede Änderung über ``settings_changed``."""
 
@@ -113,16 +175,14 @@ class LookPanel(QScrollArea):
         layout.addWidget(analysis)
 
         # --- Beispieltext --------------------------------------------------------
-        sample = QGroupBox("Beispieltext (nur Vorschau)")
+        sample = QGroupBox("Beispieltext (Vorschau und Testlauf)")
         sample.setToolTip("Beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info.")
-        s_form = QFormLayout(sample)
-        self.name_edit, self.version_edit = QLineEdit(), QLineEdit()
-        self.line_edit, self.link_edit = QLineEdit(), QLineEdit()
-        self.line_edit.setPlaceholderText(datetime.now().strftime("%Y-%m-%d %H:%M"))
-        for label, edit in (("Name:", self.name_edit), ("Version:", self.version_edit),
-                            ("Zusatzzeile:", self.line_edit), ("Link-Text:", self.link_edit)):
-            edit.textChanged.connect(self._content_edited)
-            s_form.addRow(label, edit)
+        s_layout = QVBoxLayout(sample)
+        self.sample_text = SampleText()
+        self.sample_text.changed.connect(self.content_changed)
+        self.name_edit, self.version_edit = self.sample_text.name_edit, self.sample_text.version_edit
+        self.line_edit, self.link_edit = self.sample_text.line_edit, self.sample_text.link_edit
+        s_layout.addWidget(self.sample_text)
         layout.addWidget(sample)
 
         # --- Look -------------------------------------------------------------------
@@ -235,7 +295,6 @@ class LookPanel(QScrollArea):
         for spin in self.area:
             spin.setMinimumWidth(52)
         self.set_settings(TextSpec(), Look())
-        self.set_sample(DEFAULT_SAMPLE)
 
     # -- Werte -----------------------------------------------------------------------
 
@@ -299,26 +358,13 @@ class LookPanel(QScrollArea):
         self._edited()
 
     def sample(self) -> dict[str, str]:
-        return {"name": self.name_edit.text(), "version": self.version_edit.text(),
-                "line": self.line_edit.text(), "link": self.link_edit.text()}
+        return self.sample_text.sample()
 
-    def set_sample(self, sample: dict[str, Any]) -> None:
-        self._loading = True
-        merged = {**DEFAULT_SAMPLE, **{k: str(v) for k, v in (sample or {}).items() if k in DEFAULT_SAMPLE}}
-        self.name_edit.setText(merged["name"])
-        self.version_edit.setText(merged["version"])
-        self.line_edit.setText(merged["line"])
-        self.link_edit.setText(merged["link"])
-        self._loading = False
+    def set_sample(self, sample: dict[str, Any] | None) -> None:
+        self.sample_text.set_sample(sample)
 
-    def content(self) -> TextContent:
-        line = self.line_edit.text().strip() or self.line_edit.placeholderText()
-        return TextContent(
-            self.name_edit.text().strip() or "Programm",
-            self.version_edit.text().strip() or None,
-            (line,) if line else (),
-            self.link_edit.text().strip() or None,
-        )
+    def content(self, version_format: str = "Version {version}") -> TextContent:
+        return self.sample_text.content(version_format)
 
     # -- Analyse und Prüfung ------------------------------------------------------------
 
@@ -364,10 +410,6 @@ class LookPanel(QScrollArea):
     def _edited(self, *_: object) -> None:
         if not self._loading:
             self.settings_changed.emit()
-
-    def _content_edited(self, *_: object) -> None:
-        if not self._loading:
-            self.content_changed.emit()
 
 
 def critical_frame_reasons(analysis) -> list[tuple[int, str]]:  # noqa: ANN001 – SurfaceAnalysis

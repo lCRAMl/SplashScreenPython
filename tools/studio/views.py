@@ -8,7 +8,6 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QImage,
-    QGuiApplication,
     QMouseEvent,
     QPainter,
     QPaintEvent,

@@ -1,4 +1,4 @@
-"""Hintergrund-Arbeit des Studios: Frames laden, Fläche verfolgen."""
+"""Hintergrund-Arbeit des Studios: Frames laden, Fläche verfolgen, messen, rechnen."""
 
 from __future__ import annotations
 
@@ -84,6 +84,40 @@ class AnalysisWorker(QThread):
             return
         if not self.isInterruptionRequested():
             self.done.emit(self.generation, crops, analysis, suggestions)
+
+
+class _Stopped(Exception):
+    pass
+
+
+class BakeWorker(QThread):
+    """Rechnet das Overlay wie der Build: ``bake_overlay`` mit Projektdatei, Text und Zielordner."""
+
+    progress = pyqtSignal(str, int, int)   # Schritt, erledigt, gesamt
+    done = pyqtSignal(object)              # OverlayResult
+    failed = pyqtSignal(str)
+
+    def __init__(self, project_file: Path, media: Path, content, out_dir: Path) -> None:  # noqa: ANN001
+        super().__init__()
+        self._project_file, self._media, self._content, self._out_dir = project_file, media, content, out_dir
+
+    def run(self) -> None:
+        from qt_splash.bake.overlay import bake_overlay
+
+        def progress(stage: str, done: int, total: int) -> None:
+            if self.isInterruptionRequested():
+                raise _Stopped
+            self.progress.emit(stage, done, total)
+
+        try:
+            result = bake_overlay(self._project_file, self._content, self._out_dir, media=self._media,
+                                  progress=progress)
+        except _Stopped:
+            return
+        except Exception as exc:  # noqa: BLE001 – Meldung an die Oberfläche (BakeError & Co.)
+            self.failed.emit(str(exc))
+            return
+        self.done.emit(result)
 
 
 class PreviewWorker(QThread):

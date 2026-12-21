@@ -1,8 +1,9 @@
 """Tracking-Daten: Der Text folgt einem Bildpunkt im Video.
 
-Eine ``*.track.json`` (erzeugt mit ``tools/track_editor.py``) enthält pro Frame
-einen Punkt, relativ zur Bildgröße (0..1), und einen Offset für den Text. Zur
-Laufzeit wird nur nachgeschlagen – ohne OpenCV oder numpy.
+Eine ``*.track.json`` (vom früheren Tracking-Editor; neu ist das Splash-Projekt
+``*.splash.json``, siehe ``qt_splash.project``) enthält pro Frame einen Punkt,
+relativ zur Bildgröße (0..1), und einen Offset für den Text. Zur Laufzeit wird
+nur nachgeschlagen – ohne OpenCV oder numpy.
 
 Liegt die Datei neben dem Medium (``splash.webp`` → ``splash.track.json``),
 findet der Splash sie automatisch.

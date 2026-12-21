@@ -1,5 +1,9 @@
 """Hauptfenster des Splash Studios.
 
+Bedienung (Tab „Splash“)
+    F5                      Splash zeigen wie beim Start aus dem Quellcode (Laufzeit-Text am Anker)
+    F6                      Testlauf wie AUTOBUILD: Overlay rechnen (qt_splash.bake), Splash damit zeigen
+
 Bedienung (Tab „Text & Look“)
     Zonen-Ecken ziehen      Platz für den Text auf der Fläche (Rechteck in Flächen-Koordinaten)
     „Gerechneten Text“      Vorschau so, wie der Build ihn in jeden Frame rechnet
@@ -18,6 +22,8 @@ Bedienung (Fläche)
 
 from __future__ import annotations
 
+import hashlib
+import tempfile
 import time
 from pathlib import Path
 
@@ -45,26 +51,32 @@ from PyQt6.QtWidgets import (
 )
 
 import tracking_core as core
-from qt_splash import ProjectError, save_project
-from qt_splash.bake import TECHNIQUES, Look, TextSpec, suggested_settings
+from qt_splash import ProjectError, project_path, save_project
+from qt_splash.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
 from qt_splash.bake.settings import MIN_LEGIBLE_PX, legibility
+from qt_splash.tracking import sidecar_path
 
-from .look_panel import LookPanel, critical_frame_reasons
+from .look_panel import LookPanel, SampleText, critical_frame_reasons
 from .media import ASSETS_DIR, absolute, find_media
 from .model import InvalidSurface, StudioModel, anchor_text, sections_summary
+from .splash_panel import SplashPanel
 from .views import FrameView, Timeline
-from .workers import AnalysisWorker, LoadWorker, PreviewWorker, TrackWorker
+from .workers import AnalysisWorker, BakeWorker, LoadWorker, PreviewWorker, TrackWorker
 
 TITLE = "Splash Studio"
 TRACK_DELAY_MS = 250
 ANALYSIS_DELAY_MS = 400
 PREVIEW_DELAY_MS = 60
+WORK_DIR = Path(tempfile.gettempdir()) / "qt_splash_studio"   # Testlauf: Projekt-Stand und Overlay
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, assets_dir: Path = ASSETS_DIR) -> None:
+    def __init__(self, assets_dir: Path = ASSETS_DIR, work_dir: Path = WORK_DIR) -> None:
         super().__init__()
         self.assets_dir = assets_dir
+        self.work_root = work_dir
+        self.show_after_load = False      # --show: Splash zeigen, sobald das Medium geladen ist
+        self._bake_worker: BakeWorker | None = None
         self.model = StudioModel()
         self._load_worker: LoadWorker | None = None
         self._track_worker: TrackWorker | None = None
@@ -139,11 +151,16 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_surface_panel(), "Fläche")
         self.look_panel = LookPanel()
         self.look_panel.settings_changed.connect(self._settings_edited)
-        self.look_panel.content_changed.connect(self._content_edited)
+        self.look_panel.content_changed.connect(lambda: self._content_edited(self.look_panel.sample_text))
         self.look_panel.apply_suggestions.connect(self.apply_suggestions)
         self.look_panel.reanalyse.connect(lambda: self._ensure_analysis(force=True))
         self.look_panel.frame_requested.connect(self.model.set_frame)
         self.tabs.addTab(self.look_panel, "Text && Look")
+        self.splash_panel = SplashPanel()
+        self.splash_panel.show_requested.connect(self.show_splash)
+        self.splash_panel.test_run_requested.connect(self.test_run)
+        self.splash_panel.content_changed.connect(lambda: self._content_edited(self.splash_panel.sample_text))
+        self.tabs.addTab(self.splash_panel, "Splash")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.view.zone_changed.connect(self.look_panel.set_area)
         splitter.addWidget(self.tabs)
@@ -279,6 +296,8 @@ class MainWindow(QMainWindow):
         add("Keyframe löschen", "Delete", self.delete_keyframe)
         add("Einpassen", "F", self.view.fit)
         add("Ecken anklicken abbrechen", "Escape", self.model.cancel_collecting)
+        add("Splash zeigen", "F5", self.show_splash)
+        add("Testlauf wie AUTOBUILD", "F6", self.test_run)
 
     # --------------------------------------------------------------- Medien
 
@@ -365,9 +384,13 @@ class MainWindow(QMainWindow):
         elif self.model.legacy_track is not None:
             message += " · alte .track.json: deren Textposition wird übernommen"
         self._load_look_settings()
+        self.splash_panel.set_media(path)
         self.statusBar().showMessage(message, 8000)
         self._refresh()
         self._ensure_analysis()
+        if self.show_after_load:
+            self.show_after_load = False
+            QTimer.singleShot(0, self.show_splash)
 
     # -------------------------------------------------------------- Tracking
 
@@ -475,6 +498,7 @@ class MainWindow(QMainWindow):
             spec, look = TextSpec(), Look()
         self.look_panel.set_settings(spec, look)
         self.look_panel.set_sample(self.model.preview_text)
+        self.splash_panel.sample_text.set_sample(self.model.preview_text)
         self.view.zone = spec.area
 
     def analysis_running(self) -> bool:
@@ -555,9 +579,21 @@ class MainWindow(QMainWindow):
         self.view.update()
         self._schedule_preview()
 
-    def _content_edited(self) -> None:
-        self.model.set_preview_text(self.look_panel.sample())
+    def _content_edited(self, source: SampleText) -> None:
+        """Text in einem Tab geändert: im anderen nachziehen, Vorschau neu."""
+        sample = source.sample()
+        for target in (self.look_panel.sample_text, self.splash_panel.sample_text):
+            if target is not source:
+                target.set_sample(sample)
+        self.model.set_preview_text(sample)
         self._schedule_preview()
+
+    def current_content(self) -> TextContent:
+        """Der Text, den Vorschau und Testlauf einbrennen (mit dem Versions-Format des Splash).
+
+        :raises ValueError: Versions-Format kaputt.
+        """
+        return self.splash_panel.content()
 
     def _toggle_preview(self, on: bool) -> None:
         self.view.show_preview = on
@@ -575,7 +611,7 @@ class MainWindow(QMainWindow):
         if self._analysis is None or self._crops is None or self.model.frames is None:
             return
         try:
-            spec, look = self.look_panel.spec(), self.look_panel.look()
+            spec, look, content = self.look_panel.spec(), self.look_panel.look(), self.current_content()
         except ValueError as exc:
             self.look_panel.set_check_text(f"Ungültige Einstellung: {exc}")
             return
@@ -585,7 +621,7 @@ class MainWindow(QMainWindow):
         frame = self.model.current
         self._preview_gen += 1
         worker = PreviewWorker(self._preview_gen, self._crops[frame], self._analysis,
-                               self.look_panel.content(), spec, look, self._renderer)
+                               content, spec, look, self._renderer)
         worker.done.connect(lambda g, r, ren, f=frame: self._on_preview(g, r, ren, f))
         worker.failed.connect(lambda g, m: self.look_panel.set_check_text(f"Vorschau fehlgeschlagen: {m}"))
         self._preview_worker = worker
@@ -619,6 +655,130 @@ class MainWindow(QMainWindow):
             quiet = 0 if busy else quiet + 1
             time.sleep(0.01)
         return quiet >= 5
+
+    # ------------------------------------------------------ Splash testen
+
+    def work_dir(self, media: Path) -> Path:
+        """Arbeitsordner für Testläufe dieses Mediums; das Overlay darin dient zugleich als Cache."""
+        digest = hashlib.sha1(str(media).lower().encode()).hexdigest()[:8]
+        return self.work_root / f"{media.stem}-{digest}"
+
+    def _write_work_project(self, project) -> Path:  # noqa: ANN001 – SplashProject
+        """Aktuellen (auch ungespeicherten) Stand als Projekt in den Arbeitsordner schreiben."""
+        media = self.model.media_path
+        folder = self.work_dir(media)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / project_path(media).name
+        save_project(project, path)
+        return path
+
+    def _runtime_text_info(self) -> str:
+        """Wohin der Laufzeit-Text gehört – für die Medien-Infos im Tab „Splash“."""
+        model = self.model
+        if model.frames is None:
+            return "–"
+        if model.quads() is not None:
+            return f"folgt der Fläche, Anker {anchor_text(model.anchor)}"
+        if model.legacy_track is not None:
+            return f"folgt dem Punkt aus {sidecar_path(model.media_path).name} (noch keine Fläche)"
+        return "fest an text_position (keine Fläche)"
+
+    def show_splash(self) -> None:
+        """F5: wie beim Start aus dem Quellcode – Laufzeit-Text, folgt dem aktuellen Stand der Fläche."""
+        panel = self.splash_panel
+        media = self.model.media_path
+        tracking = None
+        if media is not None and not panel.no_media.isChecked():
+            if self.tracking_running():
+                self.wait_for_tracking()
+            try:
+                tracking = self._write_work_project(self.model.to_project())
+            except InvalidSurface as exc:
+                panel.log(f"Fläche ungültig, der Text folgt ihr nicht: {exc}")
+            except ValueError:
+                pass                      # noch keine Fläche: wie im Programm (Projekt/.track.json daneben)
+        panel.show_splash(media, tracking=tracking, label="Laufzeit-Text")
+
+    def bake_running(self) -> bool:
+        return self._bake_worker is not None and self._bake_worker.isRunning()
+
+    def test_run(self) -> None:
+        """F6: Overlay mit dem Text des Tabs rechnen wie der Build, dann den Splash damit zeigen."""
+        panel = self.splash_panel
+        if self.bake_running():
+            panel.log("Testlauf läuft schon …")
+            return
+        media = self.model.media_path
+        if media is None:
+            panel.log("Testlauf: erst ein Medium öffnen")
+            return
+        if self.tracking_running():
+            self.wait_for_tracking()
+        try:
+            project = self.model.to_project()
+        except ValueError as exc:
+            panel.log(f"Testlauf nicht möglich: {exc}")
+            return
+        if "text" not in project.sections or "look" not in project.sections:
+            panel.log("Testlauf nicht möglich: Schrift und Look fehlen – im Tab „Text & Look“ einstellen")
+            return
+        try:
+            content = self.current_content()
+            panel.current_config()
+            panel.current_link(content.link_text)
+        except ValueError as exc:
+            panel.log(f"Ungültige Einstellung: {exc}")
+            return
+        project_file = self._write_work_project(project)
+        worker = BakeWorker(project_file, media, content, project_file.parent)
+        worker.progress.connect(self._on_bake_progress)
+        worker.done.connect(lambda result, m=media, p=project_file, c=content: self._on_baked(result, m, p, c))
+        worker.failed.connect(self._on_bake_failed)
+        worker.finished.connect(self._on_bake_finished)
+        self._bake_worker = worker
+        panel.test_btn.setEnabled(False)
+        self.progress.setVisible(True)
+        panel.log(f"Testlauf: Overlay für „{content.program_name}“ in {project_file.parent}")
+        worker.start()
+
+    def _on_bake_progress(self, stage: str, done: int, total: int) -> None:
+        self.progress.setMaximum(max(total, 1))
+        self.progress.setValue(done)
+        self.statusBar().showMessage(f"Testlauf: {stage}" + (f" {done}/{total}" if total > 1 else " …"))
+
+    def _on_baked(self, result, media: Path, project_file: Path, content: TextContent) -> None:  # noqa: ANN001
+        panel = self.splash_panel
+        source = "aus dem Cache" if result.cached else f"gerechnet in {result.seconds:.1f} s"
+        size = result.overlay.stat().st_size / 1e6
+        panel.log(f"Overlay {result.overlay.name}: {result.frames} Frames, {result.box[0]}×{result.box[1]} px, "
+                  f"{size:.1f} MB, {source}")
+        self.statusBar().showMessage(f"Testlauf: Overlay {source}", 6000)
+        if media != self.model.media_path:
+            return                        # inzwischen ein anderes Medium offen
+        if not panel.use_overlay.isChecked():
+            panel.log("use_overlay ist aus – der Splash zeichnet den Text zur Laufzeit")
+        panel.show_splash(media, tracking=project_file, overlay=result.metadata, content=content,
+                          label="wie AUTOBUILD")
+
+    def _on_bake_failed(self, message: str) -> None:
+        self.splash_panel.log(f"Testlauf fehlgeschlagen: {message}")
+        self.statusBar().showMessage(f"Testlauf fehlgeschlagen: {message}", 8000)
+
+    def _on_bake_finished(self) -> None:
+        self._bake_worker = None
+        self.splash_panel.test_btn.setEnabled(True)
+        self.progress.setVisible(self.tracking_running() or self.analysis_running())
+
+    def wait_for_bake(self, timeout_ms: int = 60_000) -> bool:
+        """Für Tests: wartet, bis der Testlauf fertig gerechnet ist."""
+        from PyQt6.QtWidgets import QApplication
+
+        deadline = time.monotonic() + timeout_ms / 1000
+        while self._bake_worker is not None and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+        return self._bake_worker is None
 
     # ---------------------------------------------------------- Bedienung
 
@@ -745,6 +905,7 @@ class MainWindow(QMainWindow):
         else:
             exists = "vorhanden" if path.is_file() else "neu"
             self.project_label.setText(f"{path.name} ({exists})\nweitere Abschnitte: {sections_summary(model.sections)}")
+        self.splash_panel.set_text_info(self._runtime_text_info())
         self._update_title()
 
     # ---------------------------------------------------------------- Events
@@ -770,8 +931,9 @@ class MainWindow(QMainWindow):
         self._stop_tracking()
         self._analysis_timer.stop()
         self._preview_timer.stop()
+        self.splash_panel.shutdown()
         for worker in [self._load_worker, self._track_worker, self._analysis_worker, self._preview_worker,
-                       *self._old_workers]:
+                       self._bake_worker, *self._old_workers]:
             if worker is not None:
                 worker.requestInterruption()
                 worker.wait()

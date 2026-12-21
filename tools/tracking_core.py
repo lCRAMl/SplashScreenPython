@@ -1,24 +1,14 @@
-"""Tracking-Kern: Frames laden, Bildpunkt oder Fläche verfolgen, Pfad glätten.
+"""Tracking-Kern: Frames laden, Fläche verfolgen, glätten, Projekt bauen.
 
 Ohne GUI-Widgets, damit er testbar bleibt. Benötigt ``pip install -e ".[tools]"``
-(opencv-python, numpy, scipy).
+(opencv-python, numpy, scipy). Benutzt vom Splash Studio und von
+``make_splash_project.py``.
 
-Zwei Verfahren:
-
-- ``track()`` – ein Bildpunkt für den Tracking-Editor (siehe unten).
-- ``track_corners()`` – die vier Ecken einer Fläche (z. B. die Schrauben eines
-  Schilds) für ein Splash-Projekt: Frame für Frame gesucht, gegen den Keyframe
-  nachkorrigiert, verdeckte Ecken aus den drei sichtbaren geschätzt. Details am
-  Abschnitt „Fläche“ weiter unten.
-
-Punkt-Verfahren: Um jeden Keyframe wird ein quadratischer Bildausschnitt (Patch) als
-Vorlage genommen und per ECC (``cv2.findTransformECC``, affin) in den folgenden
-bzw. vorherigen Frames wiedergefunden. Affin statt reiner Verschiebung, weil
-glatte Flächen (z. B. eine Karte) sich leicht drehen – ausgegeben wird trotzdem
-nur die Position des Punktes. Jeder Frame wird direkt mit der Vorlage des
-Keyframes verglichen, nicht mit dem Vorgänger, dadurch summieren sich Fehler
-nicht auf. Zwischen zwei Keyframes wird von beiden Seiten getrackt und nach
-Abstand und Konfidenz überblendet.
+``track_corners()`` verfolgt die vier Ecken einer Fläche (z. B. die Schrauben
+eines Schilds): Frame für Frame gesucht, gegen den Keyframe nachkorrigiert,
+verdeckte Ecken aus den drei sichtbaren geschätzt. Zwischen zwei Keyframes wird
+von beiden Seiten verfolgt und nach Abstand und Konfidenz überblendet. Details
+am Abschnitt „Fläche“ weiter unten.
 """
 
 from __future__ import annotations
@@ -41,10 +31,7 @@ Progress = Callable[[int, int], None]
 IsCancelled = Callable[[], bool]
 
 NEUTRAL_GRAY = 128             # Hintergrund für transparente Pixel beim Tracking
-LOW_CONFIDENCE = 0.75          # darunter gilt ein Frame im Editor als unsicher
-LOW_TEXTURE_STD = 6.0          # Patch mit weniger Kontrast lässt sich kaum verfolgen
-_ECC_CRITERIA = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-4)
-_ECC_GAUSS = 5
+LOW_CONFIDENCE = 0.75          # darunter gilt ein Frame im Studio als unsicher
 
 
 class Cancelled(Exception):
@@ -60,12 +47,6 @@ class FrameStack:
 
     def __len__(self) -> int:
         return len(self.gray)
-
-
-@dataclass
-class TrackResult:
-    points: np.ndarray             # (n, 2) Pixel in Originalgröße
-    confidence: np.ndarray         # (n,) 0..1, Keyframes = 1
 
 
 # ---------------------------------------------------------------------------
@@ -153,100 +134,10 @@ def load_frames(
 
 
 # ---------------------------------------------------------------------------
-# Tracking
+# Keyframes: gemeinsamer Ablauf, Fortschritt, Glätten
 # ---------------------------------------------------------------------------
 
-def _patch_bounds(shape: tuple[int, int], point: Point, radius: int) -> tuple[int, int, int, int]:
-    h, w = shape
-    x0 = int(np.clip(round(point[0] - radius), 0, w - 1))
-    y0 = int(np.clip(round(point[1] - radius), 0, h - 1))
-    x1 = int(np.clip(round(point[0] + radius) + 1, x0 + 1, w))
-    y1 = int(np.clip(round(point[1] + radius) + 1, y0 + 1, h))
-    return x0, y0, x1, y1
-
-
-def patch_texture(gray: np.ndarray, point: Point, radius: int) -> float:
-    """Kontrast (Standardabweichung) des Patches – niedrig heißt: schwer zu verfolgen."""
-    x0, y0, x1, y1 = _patch_bounds(gray.shape, point, radius)
-    return float(gray[y0:y1, x0:x1].std())
-
-
-def _track_run(
-    gray: Sequence[np.ndarray],
-    key: int,
-    point: Point,
-    frames: Sequence[int],
-    radius: int,
-    tick: Callable[[], None],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Verfolgt ``point`` aus Frame ``key`` durch ``frames`` (in dieser Reihenfolge)."""
-    points = np.empty((len(frames), 2))
-    confidence = np.zeros(len(frames))
-    last = np.array(point, dtype=float)
-
-    ref = gray[key]
-    h, w = ref.shape
-    x0, y0, x1, y1 = _patch_bounds(ref.shape, point, radius)
-    template = ref[y0:y1, x0:x1].astype(np.float32)
-    trackable = min(template.shape) >= 8 and template.std() >= 1.0
-    local = np.array([point[0] - x0, point[1] - y0, 1.0])
-    warp = np.array([[1, 0, x0], [0, 1, y0]], dtype=np.float32)  # Patch-Koordinaten → Frame
-    margin = max(24, radius)
-    lost = 0
-
-    for i, frame_index in enumerate(frames):
-        tick()
-        if trackable:
-            # Suchfenster um die letzte Patch-Position – schneller als der ganze Frame
-            cx0 = max(0, int(warp[0, 2]) - margin)
-            cy0 = max(0, int(warp[1, 2]) - margin)
-            cx1 = min(w, int(warp[0, 2]) + template.shape[1] + margin)
-            cy1 = min(h, int(warp[1, 2]) + template.shape[0] + margin)
-            crop = gray[frame_index][cy0:cy1, cx0:cx1].astype(np.float32)
-            guess = warp.copy()
-            guess[0, 2] -= cx0
-            guess[1, 2] -= cy0
-            try:
-                cc, found = cv2.findTransformECC(template, crop, guess, cv2.MOTION_AFFINE, _ECC_CRITERIA, None, _ECC_GAUSS)
-            except cv2.error:
-                found = None
-            if found is not None:
-                found[0, 2] += cx0
-                found[1, 2] += cy0
-                candidate = found @ local
-                scale = abs(np.linalg.det(found[:, :2]))
-                # Unplausible Sprünge oder Verzerrungen verwerfen
-                if 0.5 < scale < 2.0 and np.linalg.norm(candidate - last) < radius * (1 + lost):
-                    warp, last, lost = found, candidate, 0
-                    confidence[i] = max(0.0, float(cc))
-                else:
-                    lost += 1
-            else:
-                lost += 1
-        points[i] = last
-    return points, confidence
-
-
-def track(
-    gray: Sequence[np.ndarray],
-    keyframes: Mapping[int, Point],
-    radius: int,
-    *,
-    progress: Progress | None = None,
-    cancelled: IsCancelled | None = None,
-) -> TrackResult:
-    """Pfad über alle Frames aus den Keyframes (Pixelkoordinaten)."""
-    n = len(gray)
-    keys = _valid_keys(keyframes, n)
-    tick = _ticker(_step_count(n, keys), progress, cancelled)
-    points, confidence = _track_between_keyframes(
-        n, {k: keyframes[k] for k in keys},
-        lambda key, point, frames: _track_run(gray, key, point, frames, radius, tick),
-    )
-    return TrackResult(points, confidence)
-
-
-Runner = Callable[[int, Point, Sequence[int]], tuple[np.ndarray, np.ndarray]]
+Runner = Callable[[int, np.ndarray, Sequence[int]], tuple[np.ndarray, np.ndarray]]
 
 
 def _valid_keys(keyframes: Mapping[int, object], n: int) -> list[int]:
@@ -276,13 +167,13 @@ def _ticker(total: int, progress: Progress | None, cancelled: IsCancelled | None
 
 
 def _track_between_keyframes(n: int, keyframes: Mapping[int, object], run: Runner) -> tuple[np.ndarray, np.ndarray]:
-    """Gemeinsamer Ablauf aller Tracker.
+    """Ablauf über alle Keyframes.
 
     Vor dem ersten und nach dem letzten Keyframe wird in eine Richtung verfolgt,
     zwischen zwei Keyframes von beiden Seiten und nach Nähe × Konfidenz überblendet.
     ``run(key, value, frames)`` verfolgt ``value`` aus Frame ``key`` durch ``frames``.
-    ``value`` ist ein Punkt (2,) oder ein Viereck (4, 2); die Konfidenz hat die Form
-    ohne die letzte Achse, also () bzw. (4,).
+    ``value`` hat beliebige Form, z. B. ein Viereck (4, 2); die Konfidenz hat die Form
+    ohne die letzte Achse, also (4,).
     """
     keys = sorted(keyframes)
     shape = np.shape(keyframes[keys[0]])
@@ -318,7 +209,7 @@ def _track_between_keyframes(n: int, keyframes: Mapping[int, object], run: Runne
 
 
 def smooth(points: np.ndarray, strength: int, keyframes: Mapping[int, Point] | None = None) -> np.ndarray:
-    """Glättet den Pfad (Savitzky-Golay über ±``strength`` Frames).
+    """Glättet einen Pfad (n, 2) (Savitzky-Golay über ±``strength`` Frames).
 
     Keyframes bleiben exakt: Die Abweichung, die das Glätten an ihnen erzeugt,
     wird zwischen den Keyframes linear ausgeglichen.
@@ -341,12 +232,13 @@ def smooth(points: np.ndarray, strength: int, keyframes: Mapping[int, Point] | N
 # Fläche: vier Ecken, Frame für Frame
 # ---------------------------------------------------------------------------
 #
-# Anders als track() wird jeder Frame mit seinem Vorgänger verglichen, nicht mit
-# der Vorlage des Keyframes. So bleibt eine Ecke auch dann gefunden, wenn die
-# Fläche im Lauf des Videos deutlich größer wird, kippt oder sich dreht (beim
-# Pokal-Video verlor track() die Schrauben nach ~5 Frames, dieser Weg hielt alle
-# 145). Die Vorlage stammt immer aus dem letzten Frame, in dem die Ecke sicher
-# gefunden wurde; ist sie kurz verdeckt, läuft die Vorhersage mit der Bewegung weiter.
+# Jeder Frame wird mit seinem Vorgänger verglichen, nicht nur mit der Vorlage des
+# Keyframes. So bleibt eine Ecke auch dann gefunden, wenn die Fläche im Lauf des
+# Videos deutlich größer wird, kippt oder sich dreht (beim Pokal-Video verlor der
+# frühere Punkt-Tracker mit fester Keyframe-Vorlage die Schrauben nach ~5 Frames,
+# dieser Weg hielt alle 145). Die Vorlage stammt immer aus dem letzten Frame, in dem
+# die Ecke sicher gefunden wurde; ist sie kurz verdeckt, läuft die Vorhersage mit
+# der Bewegung weiter. Die Feinsuche gegen den Keyframe verhindert Drift.
 
 CORNER_RADIUS = 11   # Vorlage: (2·r+1)² Pixel um die Ecke
 CORNER_SEARCH = 28   # Suchbereich um die vorhergesagte Position, in px

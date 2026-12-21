@@ -21,7 +21,7 @@ classifiers = [
 [project.optional-dependencies]
 # Laufzeit braucht nur PyQt6. bake = Text auf eine Fläche im Video rechnen (Build, Splash Studio)
 bake = ["Pillow>=10", "opencv-python>=4.8", "numpy>=1.24"]
-# Nur für tools/ (WebP-Konverter, Tracking-Editor)
+# Nur für tools/ (WebP-Konverter, Splash Studio – das braucht zusätzlich bake)
 tools = ["Pillow>=10", "opencv-python>=4.8", "numpy>=1.24", "scipy>=1.10"]
 test = ["pytest>=8", "pytest-qt>=4.4", "Pillow>=10", "opencv-python>=4.8", "numpy>=1.24", "scipy>=1.10"]
 
@@ -40,4 +40,4 @@ qt_splash = ["py.typed", "bake/fonts/*/*.ttf", "bake/fonts/*/OFL.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tools", "examples"]
+pythonpath = ["tools"]
