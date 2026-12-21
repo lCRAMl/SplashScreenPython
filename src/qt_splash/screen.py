@@ -73,6 +73,13 @@ class SplashScreen(QWidget):
     link_activated = pyqtSignal(str)
     """Wird mit der URL gesendet, wenn der Link angeklickt wurde."""
 
+    playback_finished = pyqtSignal()
+    """Die Animation hat alle Durchläufe gespielt (nur bei ``loop_count > 0``).
+
+    Mit ``close_when_done=True`` schließt sich der Splash danach selbst,
+    sonst bleibt der letzte Frame stehen.
+    """
+
     def __init__(
         self,
         program_name: str,
@@ -118,6 +125,7 @@ class SplashScreen(QWidget):
         if self._source is not None:
             self.resize(self._source.size())
             self._source.frame_changed.connect(self._on_frame_changed)
+            self._source.playback_finished.connect(self._on_playback_finished)
         else:
             self.resize(QSize(*cfg.size) if cfg.size else _TEXT_ONLY_SIZE)
         self._track = self._load_track(animation, tracking)
@@ -407,6 +415,12 @@ class SplashScreen(QWidget):
             # Der Link wandert unter dem stehenden Mauszeiger hindurch
             self._set_link_hovered(self._is_over_link(QPointF(self.mapFromGlobal(QCursor.pos()))))
         self.update()
+
+    def _on_playback_finished(self) -> None:
+        log.debug("Splash-Animation: alle %d Durchläufe gespielt", self._config.loop_count)
+        self.playback_finished.emit()
+        if self._config.close_when_done:
+            self.finish()
 
     def _set_link_hovered(self, hovered: bool) -> None:
         if hovered == self._link_hovered:

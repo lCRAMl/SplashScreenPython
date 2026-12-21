@@ -44,9 +44,13 @@ class FrameSource(QObject):
 
     ``frame_changed(index)`` meldet den Index des jetzt sichtbaren Frames
     (0 … ``frame_count() - 1``, auch beim Loopen).
+    ``playback_finished()`` kommt einmal, wenn bei ``loop_count > 0`` der letzte
+    Durchlauf samt Anzeigedauer des letzten Frames vorbei ist; der letzte Frame
+    bleibt danach stehen. Standbilder senden es nie.
     """
 
     frame_changed = pyqtSignal(int)
+    playback_finished = pyqtSignal()
 
     def __init__(self, size: QSize, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -106,10 +110,19 @@ class MovieSource(FrameSource):
         movie.jumpToFrame(0)  # erster Frame sofort da → kein leeres Fenster beim Einblenden
 
         self._movie = movie
-        self._loop = config.loop
+        self._loop_count = config.loop_count
+        self._passes = 0        # vollständig gespielte Durchläufe
+        self._prev_index = 0
         self._image = movie.currentImage()
         if native.isEmpty():
             self._size = self._image.size()
+
+        # Meldet das Ende erst, wenn der letzte Frame seine Anzeigedauer hatte.
+        # Kind-Objekt: stirbt mit der Quelle, feuert also nie ins Leere.
+        self._done_timer = QTimer(self)
+        self._done_timer.setSingleShot(True)
+        self._done_timer.timeout.connect(self.playback_finished)
+
         movie.frameChanged.connect(self._on_frame_changed)
         movie.finished.connect(self._on_finished)
 
@@ -127,17 +140,30 @@ class MovieSource(FrameSource):
 
     def stop(self) -> None:
         self._movie.stop()
+        self._done_timer.stop()
+
+    def _all_passes_done(self) -> bool:
+        return self._loop_count > 0 and self._passes >= self._loop_count
 
     def _on_frame_changed(self, index: int) -> None:
         self._image = self._movie.currentImage()
         self.frame_changed.emit(index)
-        # Datei loopt endlos, aber nur ein Durchlauf gewünscht
-        if not self._loop and index == self._movie.frameCount() - 1:
+        count = self._movie.frameCount()
+        # Ohne bekannte Frame-Anzahl zählt der Sprung zurück auf einen kleineren Index
+        pass_complete = index == count - 1 if count > 0 else index < self._prev_index
+        self._prev_index = index
+        if not pass_complete:
+            return
+        self._passes += 1
+        if self._all_passes_done():
+            # Die Datei würde evtl. weiterloopen: hier anhalten, der letzte Frame bleibt stehen
+            delay = max(0, self._movie.nextFrameDelay())
             self._movie.stop()
+            self._done_timer.start(delay)
 
     def _on_finished(self) -> None:
-        # Datei hat eine feste Loop-Anzahl, aber Endlosschleife gewünscht
-        if self._loop:
+        # Die Datei hat eine feste Loop-Anzahl, gewünscht sind aber mehr Durchläufe
+        if not self._all_passes_done():
             self._movie.start()
 
 
@@ -168,7 +194,8 @@ class PngSequenceSource(FrameSource):
         super().__init__(size, parent)
 
         self._files = files
-        self._loop = config.loop
+        # Globale Position, an der die Wiedergabe endet; None = endlos
+        self._end_pos = len(files) * config.loop_count if config.loop_count > 0 else None
         self._buffer_limit = config.png_buffer_frames
 
         self._lock = threading.Lock()
@@ -221,7 +248,7 @@ class PngSequenceSource(FrameSource):
             with self._lock:
                 lookahead = self._load_pos - self._play_pos
                 load_pos = self._load_pos
-            if not self._loop and load_pos >= total:
+            if self._end_pos is not None and load_pos >= self._end_pos:
                 return
             if lookahead >= self._buffer_limit:
                 self._stop_event.wait(0.02)
@@ -234,8 +261,10 @@ class PngSequenceSource(FrameSource):
     def _advance(self) -> None:
         total = len(self._files)
         next_pos = self._play_pos + 1
-        if not self._loop and next_pos >= total:
+        if self._end_pos is not None and next_pos >= self._end_pos:
+            # Der letzte Frame hatte gerade seine Anzeigedauer → fertig, er bleibt stehen
             self._timer.stop()
+            self.playback_finished.emit()
             return
         with self._lock:
             image = self._buf.get(next_pos)

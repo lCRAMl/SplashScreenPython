@@ -103,6 +103,28 @@ def test_auto_close_emits_closed_once(qtbot):
     assert emitted == [True]
 
 
+def test_close_when_done_closes_after_last_pass(qtbot, animated_webp):
+    config = SplashConfig(intro_ms=0, settle_ms=0, fade_ms=0, loop_count=2, close_when_done=True)
+    splash = SplashScreen("App", animation=animated_webp, config=config)
+    order: list[str] = []
+    splash.playback_finished.connect(lambda: order.append("fertig"))
+    splash.closed.connect(lambda: order.append("zu"))
+    with qtbot.waitSignal(splash.closed, timeout=3000):
+        splash.show_centered()
+    assert order == ["fertig", "zu"]
+
+
+def test_without_close_when_done_last_frame_stays(qtbot, animated_webp):
+    config = SplashConfig(intro_ms=0, settle_ms=0, fade_ms=0, loop_count=1)
+    splash = SplashScreen("App", animation=animated_webp, config=config)
+    with qtbot.waitSignal(splash.playback_finished, timeout=3000):
+        splash.show_centered()
+    qtbot.wait(150)
+    assert splash.isVisible()
+    assert splash._frame_index == 3
+    splash.close()
+
+
 def test_finish_before_show_closes_immediately(qtbot, fast_config):
     splash = SplashScreen("App", config=fast_config)
     with qtbot.waitSignal(splash.closed, timeout=500):

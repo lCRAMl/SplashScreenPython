@@ -66,7 +66,10 @@ class SplashConfig:
 
     # --- Wiedergabe ----------------------------------------------------------
     speed_percent: int = 100
-    loop: bool = True
+    loop_count: int = 0            # Durchläufe: 0 = endlos, 1 = einmal, n = n-mal
+                                   # (auch wenn die Datei selbst etwas anderes vorgibt)
+    close_when_done: bool = False  # nach dem letzten Durchlauf schließen (nur Animationen,
+                                   # nur bei loop_count > 0); sonst bleibt der letzte Frame
     cache_all_frames: bool = False # True hält jeden dekodierten Frame im RAM
                                    # (960×960 RGBA ≈ 3,7 MB pro Frame)
     png_fps: int = 30              # nur für PNG-Sequenzen; WebP/GIF bringen ihr Timing mit
@@ -104,6 +107,7 @@ class SplashConfig:
         if self.auto_close_ms is not None:
             _require(self.auto_close_ms >= 0, "auto_close_ms darf nicht negativ sein")
         _require(self.speed_percent > 0, "speed_percent muss > 0 sein")
+        _require(self.loop_count >= 0, "loop_count darf nicht negativ sein (0 = endlos)")
         _require(self.png_fps > 0, "png_fps muss > 0 sein")
         _require(self.png_buffer_frames >= 1, "png_buffer_frames muss >= 1 sein")
         _require(len(self.text_position) == 2, "text_position muss (x, y) sein")

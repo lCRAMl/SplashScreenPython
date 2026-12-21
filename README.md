@@ -253,7 +253,8 @@ Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich;
 | `close_on_click` | `True` | Klick schließt den Splash |
 | `auto_close_ms` | `None` | automatisch schließen nach … ms |
 | `speed_percent` | `100` | Wiedergabegeschwindigkeit |
-| `loop` | `True` | Endlosschleife (auch wenn die Datei etwas anderes vorgibt) |
+| `loop_count` | `0` | Durchläufe der Animation: `0` = endlos, `1` = einmal, `n` = n-mal (auch wenn die Datei etwas anderes vorgibt) |
+| `close_when_done` | `False` | nach dem letzten Durchlauf selbst schließen (nur Animationen mit `loop_count > 0`); sonst bleibt der letzte Frame stehen |
 | `cache_all_frames` | `False` | alle dekodierten Frames im RAM halten |
 | `png_fps` / `png_buffer_frames` | `30` / `90` | nur PNG-Sequenzen |
 | `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1); mit Tracking-Datei ersetzt durch Punkt + Offset |
@@ -299,6 +300,7 @@ Reihenfolge der Zeilen: Programmname, Version, `lines`, Link, Statuszeile.
 | `config` | die verwendete `SplashConfig` |
 | Signal `closed()` | genau einmal, sobald der Splash zu ist |
 | Signal `link_activated(str)` | URL des angeklickten Links |
+| Signal `playback_finished()` | alle `loop_count` Durchläufe sind gespielt (nie bei `loop_count=0` oder Standbildern) |
 
 Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, `SourceError`, `TrackData`, `TrackError`, `load_track`, `save_track`, `sidecar_path`, `qt_splash.buildinfo`.
 
@@ -336,13 +338,15 @@ pip install -e ".[test,tools]"
 pytest
 ```
 
-Demo (spielt das Hauptprogramm; eine `*.track.json` neben dem Medium wird mitbenutzt):
+Demo und Testfenster für neue Splash-Bilder und -WebPs:
 
 ```powershell
-python examples/demo.py                                    # assets/splash.png
-python examples/demo.py assets/splashvid/meine_animation.webp
-python examples/demo.py --message --auto-close 4000 --no-host
+python examples/demo.py                                    # Testfenster mit allen Medien aus assets/
+python examples/demo.py assets/splashvid/meine_animation.webp --show
+python examples/demo.py --no-gui --message --auto-close 4000 --no-host   # früherer Ablauf ohne Fenster
 ```
+
+Im Testfenster wählt man ein Medium aus der Liste, per „Datei …“/„PNG-Ordner …“ oder per Drag & Drop, stellt alle Werte der `SplashConfig` ein (Text, Position und Tracking, Animation, Durchläufe, Schließen) und zeigt den Splash mit F5 beliebig oft. Die Medien-Infos zeigen Auflösung, Frames, Dauer pro Durchlauf, RAM-Bedarf und ob eine passende `*.track.json` gefunden wurde. „Config-Code kopieren“ legt `SplashConfig(…)` mit den geänderten Werten in die Zwischenablage. Warnungen von `qt_splash` (z. B. „Tracking ignoriert“) erscheinen im Log des Fensters.
 
 Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 

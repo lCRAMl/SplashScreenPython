@@ -10,13 +10,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 - `tools/track_editor.py`: Tracking-Editor. Startpunkt in beliebigem Frame setzen, automatisches ECC-Patch-Tracking vorwärts/rückwärts, Korrektur per Keyframes, Zeitleiste mit Tracking-Qualität, Glättung (Savitzky-Golay, Keyframes bleiben exakt), Textvorschau mit verschiebbarem Offset, SplashConfig-Code in die Zwischenablage.
 - `tools/tracking_core.py`: Tracking-Verfahren ohne GUI, mit Tests.
 - `tools/convert_png_sequence_to_webp.py`: Der Fortschritt beim Encodieren wird pro Frame gezählt statt nur als pulsierender Balken. Restzeit (ab Frame 18, gemessen auf etwa ±7 % genau), Status-Box mit aktuellem Frame, Tempo, vergangener Zeit und voraussichtlicher Uhrzeit, Fortschritt im Fenstertitel, Meilensteine und Dauer im Log. Neuer Button „Abbrechen“.
+- **Anzahl der Durchläufe einstellbar:** `SplashConfig(loop_count=…)` mit `0` = endlos (Standard), `1` = einmal, `n` = n-mal, unabhängig von der Loop-Angabe in der Datei. `close_when_done=True` schließt den Splash nach dem letzten Durchlauf, sonst bleibt der letzte Frame stehen. Neues Signal `SplashScreen.playback_finished`.
+- `examples/demo.py` ist jetzt ein Testfenster für neue Splash-Medien: Medienliste aus `assets/`, Datei/Ordner wählen oder hineinziehen, alle `SplashConfig`-Werte einstellbar, Splash per F5 beliebig oft zeigen, Medien-Infos (Auflösung, Frames, Dauer, RAM, Tracking), Config-Code in die Zwischenablage, Warnungen von `qt_splash` im Log. Der frühere Ablauf bleibt mit `--no-gui` erhalten.
 
 ### Geändert
 - Extra `tools` enthält jetzt auch `opencv-python`, `numpy` und `scipy`.
 - `build_text_lines()` und `OutlinedTextBlock.from_config()` gemeinsam für Splash und Editor; `sources.natural_sort_key` / `png_sequence_files` sind öffentlich.
+- **Nicht kompatibel:** `SplashConfig.loop: bool` ist durch `loop_count: int` ersetzt. `loop=True` → weglassen (`loop_count=0`), `loop=False` → `loop_count=1`.
 
 ### Behoben
 - `tools/convert_png_sequence_to_webp.py` schreibt zuerst in eine Temp-Datei. Eine vorhandene Ziel-.webp bleibt bei Abbruch oder Fehler erhalten; vorher hat Pillow sie schon beim Start geleert.
+- `examples/demo.py`: Der Standardpfad (`"--\assets\…"`) war kaputt, `\a` ist in Python ein Steuerzeichen. Die Demo fand die Datei nie.
 
 ## [1.0.0] – unveröffentlicht
 
