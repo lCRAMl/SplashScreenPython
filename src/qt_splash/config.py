@@ -81,7 +81,8 @@ class SplashConfig:
     # untereinander ausgerichtet sind (AlignHCenter|AlignTop = oben mittig).
     # Mit Tracking-Datei ersetzt der verfolgte Punkt + Offset die text_position.
     text_position: tuple[float, float] = (0.307, 0.455)
-    follow_tracking: bool = True   # *.track.json verwenden, falls vorhanden
+    follow_tracking: bool = True   # *.splash.json bzw. *.track.json verwenden, falls vorhanden
+    use_overlay: bool = True       # gerechneten Text (*.overlay.json vom Build) verwenden, falls vorhanden
     text_alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
     font_family: str | None = None # None = Standardschrift des Systems
     font_size_pt: float = 20

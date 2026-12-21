@@ -52,13 +52,18 @@ class FrameSource(QObject):
     frame_changed = pyqtSignal(int)
     playback_finished = pyqtSignal()
 
-    def __init__(self, size: QSize, parent: QObject | None = None) -> None:
+    def __init__(self, size: QSize, parent: QObject | None = None, native: QSize | None = None) -> None:
         super().__init__(parent)
         self._size = QSize(size)
+        self._native = QSize(native) if native is not None and not native.isEmpty() else QSize(size)
 
     def size(self) -> QSize:
         """Ausgabegröße in px (bereits auf ``SplashConfig.size`` eingepasst)."""
         return QSize(self._size)
+
+    def native_size(self) -> QSize:
+        """Größe des Mediums in der Datei – darauf beziehen sich Overlay-Koordinaten."""
+        return QSize(self._native)
 
     def frame_count(self) -> int:
         return 1
@@ -82,7 +87,7 @@ class StaticImageSource(FrameSource):
         if image.isNull():
             raise SourceError(f"Bild nicht lesbar ({reader.errorString()}): {path}")
         size = fit_size(image.size(), config.size)
-        super().__init__(size, parent)
+        super().__init__(size, parent, native=image.size())
         self._image = _to_size(image, size)
 
     def current_image(self) -> QImage:
@@ -98,7 +103,7 @@ class MovieSource(FrameSource):
             raise SourceError(f"Animation nicht lesbar ({movie.lastErrorString()}): {path}")
         native = QImageReader(str(path)).size()
         size = fit_size(native, config.size)
-        super().__init__(size, parent)
+        super().__init__(size, parent, native=native)
 
         movie.setParent(self)
         movie.setCacheMode(
@@ -115,7 +120,7 @@ class MovieSource(FrameSource):
         self._prev_index = 0
         self._image = movie.currentImage()
         if native.isEmpty():
-            self._size = self._image.size()
+            self._size = self._native = self._image.size()
 
         # Meldet das Ende erst, wenn der letzte Frame seine Anzeigedauer hatte.
         # Kind-Objekt: stirbt mit der Quelle, feuert also nie ins Leere.
@@ -191,7 +196,7 @@ class PngSequenceSource(FrameSource):
         if native.isEmpty():
             raise SourceError(f"PNG nicht lesbar ({reader.errorString()}): {files[0]}")
         size = fit_size(native, config.size)
-        super().__init__(size, parent)
+        super().__init__(size, parent, native=native)
 
         self._files = files
         # Globale Position, an der die Wiedergabe endet; None = endlos

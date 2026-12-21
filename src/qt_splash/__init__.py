@@ -7,6 +7,7 @@ Basisordner aufgelöst (siehe :func:`resource_path`).
 import logging
 
 from .config import SplashConfig, SplashLink
+from .overlay import OverlayData, OverlayError, load_overlay, overlay_path
 from .paths import app_base_dir, resource_path
 from .project import (
     ProjectError,
@@ -25,6 +26,8 @@ from .tracking import TrackData, TrackError, load_track, save_track, sidecar_pat
 __version__ = "1.1.0"
 
 __all__ = [
+    "OverlayData",
+    "OverlayError",
     "ProjectError",
     "SourceError",
     "SplashConfig",
@@ -36,9 +39,11 @@ __all__ = [
     "TrackError",
     "__version__",
     "app_base_dir",
+    "load_overlay",
     "load_project",
     "load_text_track",
     "load_track",
+    "overlay_path",
     "project_path",
     "quad_point",
     "resource_path",

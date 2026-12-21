@@ -26,9 +26,13 @@ from PyQt6.QtGui import (
     QCursor,
     QDesktopServices,
     QGuiApplication,
+    QImage,
     QMouseEvent,
     QPainter,
+    QPainterPath,
+    QPainterPathStroker,
     QPaintEvent,
+    QPolygonF,
     QShowEvent,
     QTransform,
 )
@@ -36,6 +40,7 @@ from PyQt6.QtWidgets import QWidget
 
 from .config import SplashConfig, SplashLink
 from .outlined_text import OutlinedTextBlock, build_text_lines
+from .overlay import BakedText, OverlayData, OverlayError, OverlayFrames, load_overlay, overlay_path
 from .paths import resource_path
 from .project import load_text_track, project_path
 from .sources import FrameSource, SourceError, open_source
@@ -67,6 +72,14 @@ class SplashScreen(QWidget):
     oder eine ``*.track.json`` (Bildpunkt pro Frame), folgt der Text der Fläche
     bzw. dem Punkt; das Projekt hat Vorrang. ``tracking=`` gibt eine der beiden
     Dateien direkt an, ``SplashConfig(follow_tracking=False)`` schaltet es ab.
+
+    Liegt neben dem Medium ein beim Build gerechnetes Overlay ``*.overlay.json``
+    (siehe ``qt_splash.bake``) und passt sein eingebrannter Text zu Name, Version,
+    Zeilen und Link, steht der Text *auf* der Fläche: Das Overlay wird im selben
+    Frame über das Video gelegt, eigener Text wird nicht gezeichnet (außer der
+    Statuszeile), der Link bleibt über seine Fläche pro Frame klickbar.
+    ``overlay=`` gibt eine andere Datei an, ``SplashConfig(use_overlay=False)``
+    schaltet es ab.
     """
 
     closed = pyqtSignal()
@@ -91,6 +104,7 @@ class SplashScreen(QWidget):
         link: SplashLink | None = None,
         animation: str | os.PathLike[str] | None = None,
         tracking: str | os.PathLike[str] | None = None,
+        overlay: str | os.PathLike[str] | None = None,
         config: SplashConfig | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -131,6 +145,10 @@ class SplashScreen(QWidget):
         else:
             self.resize(QSize(*cfg.size) if cfg.size else _TEXT_ONLY_SIZE)
         self._track = self._load_track(animation, tracking)
+        self._overlay: OverlayData | None = None
+        self._overlay_frames: OverlayFrames | None = None
+        self._overlay_image = QImage()
+        self._load_overlay(animation, overlay)
 
         self._text = OutlinedTextBlock.from_config(cfg)
         self._rebuild_text()
@@ -254,17 +272,58 @@ class SplashScreen(QWidget):
         log.info("Text folgt Tracking: %s", path)
         return track
 
-    def _rebuild_text(self) -> None:
-        self._text.set_lines(
-            build_text_lines(
-                self._config,
-                self._program_name,
+    def _load_overlay(
+        self, animation: str | os.PathLike[str] | None, overlay: str | os.PathLike[str] | None
+    ) -> None:
+        if not self._config.use_overlay or self._source is None:
+            return
+        if overlay is not None:
+            path = resource_path(overlay)
+        else:
+            path = overlay_path(resource_path(animation))
+            if not path.is_file():
+                return  # kein Build-Overlay – Text wie gewohnt zur Laufzeit
+        try:
+            data = load_overlay(path)
+            if data.frame_count != self._source.frame_count():
+                raise OverlayError(f"{data.frame_count} Frames, das Medium {self._source.frame_count()}")
+            native = self._source.native_size()
+            if data.media_size != (native.width(), native.height()):
+                raise OverlayError(
+                    f"gerechnet für {data.media_size[0]}×{data.media_size[1]} px, das Medium hat "
+                    f"{native.width()}×{native.height()} px"
+                )
+            expected = BakedText(
+                program_name=self._program_name,
                 version=self._version,
                 lines=self._lines,
                 link_text=self._link.text if self._link is not None else None,
-                message=self._message,
+                version_format=self._config.version_format,
             )
+            difference = data.text.difference(expected)
+            if difference:
+                raise OverlayError(f"eingebrannter Text passt nicht ({difference})")
+            frames = OverlayFrames(data, cache_all=self._config.cache_all_frames)
+        except OverlayError as exc:
+            log.warning("Overlay ignoriert, Text wird zur Laufzeit gezeichnet: %s: %s", path.name, exc)
+            return
+        self._overlay, self._overlay_frames = data, frames
+        self._overlay_image = frames.frame(0)
+        log.info("Text aus gerechnetem Overlay: %s", path)
+
+    def _rebuild_text(self) -> None:
+        lines = build_text_lines(
+            self._config,
+            self._program_name,
+            version=self._version,
+            lines=self._lines,
+            link_text=self._link.text if self._link is not None else None,
+            message=self._message,
         )
+        if self._overlay is not None:
+            # Name, Version, Zeilen und Link stehen im Overlay; nur die Statuszeile bleibt
+            lines = lines[-1:] if self._message else []
+        self._text.set_lines(lines)
 
     # ------------------------------------------------------------------
     # Geometrie
@@ -297,13 +356,39 @@ class SplashScreen(QWidget):
         transform.scale(self._pop_scale, self._pop_scale)
         return transform
 
-    def _link_hit_rect(self) -> QRectF | None:
+    def _media_scale(self) -> tuple[QRectF, float, float]:
+        """Zeichenfläche und Faktoren Medium-Pixel → Widget (Overlay-Koordinaten)."""
+        rect = self._media_rect()
+        native = self._source.native_size() if self._source is not None else QSize(1, 1)
+        return rect, rect.width() / max(native.width(), 1), rect.height() / max(native.height(), 1)
+
+    def _link_hit_area(self) -> QPainterPath | None:
+        """Klickfläche des Links in Widget-Koordinaten (mit etwas Rand), oder None."""
+        if self._overlay is not None:
+            quad = self._overlay.links[self._frame_index % self._overlay.frame_count]
+            if quad is None:
+                return None
+            rect, sx, sy = self._media_scale()
+            path = QPainterPath()
+            path.addPolygon(QPolygonF([QPointF(rect.x() + x * sx, rect.y() + y * sy) for x, y in quad]))
+            path.closeSubpath()
+            stroker = QPainterPathStroker()
+            stroker.setWidth(2 * OutlinedTextBlock._LINK_PADDING * self._pop_scale)
+            return stroker.createStroke(path).united(path)
         rect = self._text.link_rect()
-        return None if rect is None else self._text_transform().mapRect(rect)
+        if rect is None:
+            return None
+        path = QPainterPath()
+        path.addRect(self._text_transform().mapRect(rect))
+        return path
+
+    def _link_hit_rect(self) -> QRectF | None:
+        area = self._link_hit_area()
+        return None if area is None else area.boundingRect()
 
     def _is_over_link(self, pos: QPointF) -> bool:
-        rect = self._link_hit_rect()
-        return rect is not None and rect.contains(pos)
+        area = self._link_hit_area()
+        return area is not None and area.contains(pos)
 
     # ------------------------------------------------------------------
     # Animation
@@ -376,6 +461,11 @@ class SplashScreen(QWidget):
             if not image.isNull():
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                 painter.drawImage(self._media_rect(), image)
+            if self._overlay is not None and not self._overlay_image.isNull():
+                rect, sx, sy = self._media_scale()
+                x, y = self._overlay.positions[self._frame_index % self._overlay.frame_count]
+                w, h = self._overlay.box
+                painter.drawImage(QRectF(rect.x() + x * sx, rect.y() + y * sy, w * sx, h * sy), self._overlay_image)
 
         painter.setTransform(self._text_transform())
         self._text.paint(painter, link_hovered=self._link_hovered)
@@ -419,7 +509,9 @@ class SplashScreen(QWidget):
 
     def _on_frame_changed(self, index: int) -> None:
         self._frame_index = index
-        if self._track is not None and self.underMouse():
+        if self._overlay_frames is not None:
+            self._overlay_image = self._overlay_frames.frame(index)
+        if (self._track is not None or self._overlay is not None) and self.underMouse():
             # Der Link wandert unter dem stehenden Mauszeiger hindurch
             self._set_link_hovered(self._is_over_link(QPointF(self.mapFromGlobal(QCursor.pos()))))
         self.update()

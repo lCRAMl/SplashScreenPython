@@ -244,7 +244,7 @@ Ecken relativ zur Bildgröße, `anchor` in Flächen-Koordinaten ((0, 0) = erste,
 
 ### d) Text auf die Fläche rechnen (`qt_splash.bake`)
 
-Statt den Text über das Video zu legen, kann er **in** die Fläche gerechnet werden, als Gravur, Druck, Prägung oder Heißfolie, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames. Gerechnet wird beim Build (Overlay, in Arbeit); die Laufzeit braucht weiter nur PyQt6.
+Statt den Text über das Video zu legen, kann er **in** die Fläche gerechnet werden, als Gravur, Druck, Prägung oder Heißfolie, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames. Gerechnet wird beim Build als Overlay; zur Laufzeit legt der Splash es nur über das Video und braucht dafür weiter nur PyQt6.
 
 ```powershell
 pip install -e ".[bake]"                                   # numpy, OpenCV, Pillow
@@ -264,6 +264,29 @@ Die Vorschau misst die Fläche über alle Frames, schlägt Technik, Farbe, Schri
 **Gemessen pro Video:** die *saubere Fläche* (Median aller entzerrten Frames), daraus Licht pro Frame; Schärfe pro Frame über das Verhältnis feiner zu mittlerer Details (unabhängig von wandernden Spiegelungen) und daraus mit der Bewegung aus dem Track die Verwischung; Rauschen; Verdeckung durch Finger & Co. über den Farbton (auf glänzendem Metall standardmäßig aus, weil gespiegelte Haut wie ein Finger aussieht).
 
 **Schriften:** mitgeliefert unter der SIL Open Font License (Lizenz je Ordner in `src/qt_splash/bake/fonts/`): Cinzel, Marcellus, EB Garamond, Montserrat. Eine eigene Schrift geht als Pfad zu einer `.ttf`.
+
+**Overlay für den Build:** Beim Build wird der echte Text (aus der Build-Info) gerechnet und als kleines Overlay gespeichert. Das große Video bleibt unverändert.
+
+```powershell
+python -m qt_splash.bake assets/splashvid/splash_ChristinaRicci.splash.json --out build/assets/splashvid `
+    --name "API Image Generator" --version v2.9.7 --line "2026-12-21 21:01" --link "Commit 68dd390" `
+    --cache .splash_cache
+```
+
+```python
+from qt_splash.bake import TextContent
+from qt_splash.bake.overlay import bake_overlay
+
+result = bake_overlay(project_file, TextContent(name, version, (build_time,), f"Commit {commit}"), out_dir,
+                      cache_dir=cache_dir)         # BakeError, wenn etwas nicht passt
+```
+
+- **Dateien:** `splash.overlay.webp` (pro Frame nur die veränderten Pixel, deckend; sonst durchsichtig) und `splash.overlay.json` (Position und Fläche der Link-Zeile pro Frame, eingebrannter Text, Prüfschlüssel). Video + Overlay ergeben pixelgenau das gerechnete Bild.
+- **Cache:** Gleiches Video, gleiche Fläche, gleiche Einstellungen und gleicher Text werden nicht neu gerechnet, weder im Zielordner noch in `--cache` (überlebt geleerte Build-Ordner).
+- **Voraussetzung:** Das Projekt braucht gespeicherte Text- und Look-Einstellungen (Splash Studio oder vorerst `preview … --save`); sonst bricht der Build mit einer Meldung ab.
+- Beim Pokal-Video (145 Frames, 960×1280) dauert das Rechnen etwa 18 s; das Overlay hat 318×118 px und 3,3 MB.
+
+**Zur Laufzeit:** Liegt `splash.overlay.json` neben dem Video (bzw. `SplashScreen(..., overlay=pfad)`), legt der Splash das Overlay im selben Frame darüber und zeichnet keinen eigenen Text mehr; nur die Statuszeile (`set_message`) bleibt Laufzeit-Text. Der Link ist über seine Fläche pro Frame klickbar (Hand-Cursor), auch perspektivisch verzerrt und bei verkleinertem Splash. Das Overlay wird nur benutzt, wenn Frame-Anzahl, Videogröße und der eingebrannte Text (Name, Version, Zusatzzeilen, Link, Versions-Format) zu dem passen, was der Splash zeigen soll; sonst gibt es eine Warnung und der Text wird wie gewohnt gezeichnet. Beim Start aus dem Quellcode gibt es kein Overlay, also den gewohnten Laufzeit-Text. Abschalten: `SplashConfig(use_overlay=False)`.
 
 ---
 
@@ -313,6 +336,7 @@ Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich;
 | `png_fps` / `png_buffer_frames` | `30` / `90` | nur PNG-Sequenzen |
 | `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1); mit Tracking-Datei ersetzt durch Punkt + Offset |
 | `follow_tracking` | `True` | `*.splash.json` bzw. `*.track.json` verwenden, falls vorhanden (Abschnitt 5) |
+| `use_overlay` | `True` | beim Build gerechneten Text (`*.overlay.json`) verwenden, falls vorhanden und passend (Abschnitt 5d) |
 | `text_alignment` | `AlignHCenter \| AlignTop` | welcher Punkt des Textblocks am Anker sitzt, und Ausrichtung der Zeilen |
 | `font_family` | `None` | `None` = Systemschrift |
 | `font_size_pt` / `bold` | `20` / `True` | Grundschrift |
@@ -338,6 +362,7 @@ SplashScreen(
     link: SplashLink | None = None,
     animation: str | PathLike | None = None,
     tracking: str | PathLike | None = None,   # None = <animation>.splash.json bzw. .track.json, falls vorhanden
+    overlay: str | PathLike | None = None,    # None = <animation>.overlay.json, falls vorhanden (vom Build)
     config: SplashConfig | None = None,
     parent: QWidget | None = None,
 )
