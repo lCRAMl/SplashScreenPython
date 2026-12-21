@@ -213,7 +213,11 @@ splash = SplashScreen(
 
 ### c) Fläche statt Punkt: Splash-Projekt `*.splash.json`
 
-Statt eines Punktes kann der Splash einer **Fläche** folgen, z. B. dem Namensschild eines Pokals: vier Ecken pro Frame, die auch Drehung, Größe und Perspektive mitbringen. Das ist die Grundlage dafür, Text später passend auf die Fläche zu rechnen (Splash Studio, in Arbeit). Bis dahin erzeugt ein Skript das Projekt:
+Statt eines Punktes kann der Splash einer **Fläche** folgen, z. B. dem Namensschild eines Pokals: vier Ecken pro Frame, die auch Drehung, Größe und Perspektive mitbringen. Das ist die Grundlage dafür, Text passend auf die Fläche zu rechnen.
+
+**Splash Studio** (`python tools/splash_studio.py [MEDIUM]`): Medium links wählen, in einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, unten rechts, unten links), das Tracking läuft im Hintergrund. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke nachziehen, das wird ein Keyframe. Mausrad zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Laufzeit-Texts, Strg+S speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
+
+Ohne GUI erzeugt ein Skript das Projekt:
 
 ```powershell
 python tools/make_splash_project.py assets/splashvid/splash_ChristinaRicci.webp `
@@ -432,6 +436,7 @@ Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 | Datei | Zweck |
 |---|---|
 | `track_editor.py` | Tracking-Editor (Abschnitt 5) |
+| `splash_studio.py` | Splash Studio: Fläche festlegen und verfolgen, Projekt speichern (in Arbeit: Text/Look, Splash-Test) |
 | `make_splash_project.py` | Splash-Projekt (Fläche, 4 Ecken) ohne GUI erzeugen (Abschnitt 5c) |
 | `python -m qt_splash.bake.preview` | Text auf die Fläche rechnen, Vorschau und Vorschläge (Abschnitt 5d) |
 | `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |
