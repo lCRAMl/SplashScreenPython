@@ -242,6 +242,29 @@ python tools/make_splash_project.py assets/splashvid/splash_ChristinaRicci.webp 
 
 Ecken relativ zur Bildgröße, `anchor` in Flächen-Koordinaten ((0, 0) = erste, (1, 1) = dritte Ecke). Weitere Abschnitte (später Text und Look) bleiben beim Laden und Speichern erhalten.
 
+### d) Text auf die Fläche rechnen (`qt_splash.bake`)
+
+Statt den Text über das Video zu legen, kann er **in** die Fläche gerechnet werden, als Gravur, Druck, Prägung oder Heißfolie, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames. Gerechnet wird beim Build (Overlay, in Arbeit); die Laufzeit braucht weiter nur PyQt6.
+
+```powershell
+pip install -e ".[bake]"                                   # numpy, OpenCV, Pillow
+python -m qt_splash.bake.preview assets/splashvid/splash_ChristinaRicci.splash.json
+python -m qt_splash.bake.preview projekt.splash.json --technique print --color "#2a1a0c" --save
+```
+
+Die Vorschau misst die Fläche über alle Frames, schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor, rechnet den Text in die kritischen Frames (kleinste und größte Fläche, schnellste Bewegung, unschärfster, hellster, dunkelster Frame) und schreibt ein Bild `<projekt>.preview.png`. `--save` speichert die Einstellungen im Projekt (Abschnitte `text` und `look`). Der Text ist ein Beispiel; beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info.
+
+| Technik | passt auf | Wirkung |
+|---|---|---|
+| `engrave` / `engrave_filled` | Metall, Stein | Rille mit Licht- und Schattenkante; gefüllt mit Lack |
+| `print` | Karton, Papier | Druckfarbe, Struktur und Licht der Fläche bleiben |
+| `deboss` / `emboss` | Karton, Leder | Prägung vertieft bzw. erhaben, ohne Farbe |
+| `foil` | Karton, dunkle Flächen | Heißfolie, glänzt mit dem Licht des Frames |
+
+**Gemessen pro Video:** die *saubere Fläche* (Median aller entzerrten Frames), daraus Licht pro Frame; Schärfe pro Frame über das Verhältnis feiner zu mittlerer Details (unabhängig von wandernden Spiegelungen) und daraus mit der Bewegung aus dem Track die Verwischung; Rauschen; Verdeckung durch Finger & Co. über den Farbton (auf glänzendem Metall standardmäßig aus, weil gespiegelte Haut wie ein Finger aussieht).
+
+**Schriften:** mitgeliefert unter der SIL Open Font License (Lizenz je Ordner in `src/qt_splash/bake/fonts/`): Cinzel, Marcellus, EB Garamond, Montserrat. Eine eigene Schrift geht als Pfad zu einer `.ttf`.
+
 ---
 
 ## 6. Splash beim Programmstart, vor dem Hauptfenster
@@ -385,6 +408,7 @@ Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 |---|---|
 | `track_editor.py` | Tracking-Editor (Abschnitt 5) |
 | `make_splash_project.py` | Splash-Projekt (Fläche, 4 Ecken) ohne GUI erzeugen (Abschnitt 5c) |
+| `python -m qt_splash.bake.preview` | Text auf die Fläche rechnen, Vorschau und Vorschläge (Abschnitt 5d) |
 | `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |
 | `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP; Fortschritt pro encodiertem Frame mit Restzeit, abbrechbar |
 
