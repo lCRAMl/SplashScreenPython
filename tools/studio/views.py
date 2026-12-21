@@ -7,6 +7,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QImage,
     QGuiApplication,
     QMouseEvent,
     QPainter,
@@ -38,7 +39,7 @@ def _diamond(center: QPointF, r: float) -> QPolygonF:
 
 
 class FrameView(QWidget):
-    """Frame mit Fläche, Keyframes und Textanker.
+    """Frame mit Fläche, Keyframes, Textanker, gerechnetem Text und Text-Zone.
 
     Maus: vier Klicks setzen eine Fläche (Reihenfolge oben links, oben rechts,
     unten rechts, unten links), Ecken ziehen verschiebt sie (wird Keyframe),
@@ -47,6 +48,7 @@ class FrameView(QWidget):
     """
 
     message = pyqtSignal(str)
+    zone_changed = pyqtSignal(object)      # (u0, v0, u1, v1) beim Ziehen der Zonen-Ecken
 
     def __init__(self, model: StudioModel) -> None:
         super().__init__()
@@ -56,6 +58,10 @@ class FrameView(QWidget):
         self._drag: tuple[str, int] | None = None
         self._before: np.ndarray | None = None          # Fläche vor dem Ziehen (zum Zurücknehmen)
         self._was_key = False
+        self.look_mode = False                           # Tab „Text & Look“: Zone zeigen, Fläche dezent
+        self.zone: tuple[float, float, float, float] | None = None
+        self.show_preview = True
+        self._preview: tuple[int, QImage, tuple[int, int]] | None = None   # Frame, Bild, Ursprung
         self._pan_start: tuple[QPointF, QPointF] | None = None
         self.setMinimumSize(360, 260)
         self.setMouseTracking(True)
@@ -117,6 +123,37 @@ class FrameView(QWidget):
         best = int(np.argmin(distances))
         return best if distances[best] <= HANDLE_PX else None
 
+    def set_preview(self, frame: int, rgba: np.ndarray | None, origin: tuple[int, int] = (0, 0)) -> None:
+        """Gerechneten Ausschnitt für ``frame`` zeigen (None = keiner)."""
+        if rgba is None:
+            self._preview = None
+        else:
+            h, w = rgba.shape[:2]
+            image = QImage(np.ascontiguousarray(rgba).data, w, h, 4 * w, QImage.Format.Format_RGBA8888).copy()
+            self._preview = (frame, image, origin)
+        self.update()
+
+    def has_preview(self) -> bool:
+        return self._preview is not None and self._preview[0] == self.model.current
+
+    def zone_points(self) -> list[QPointF] | None:
+        quad = self.model.quad(self.model.current)
+        if quad is None or self.zone is None:
+            return None
+        u0, v0, u1, v1 = self.zone
+        corners = [tuple(p) for p in quad]
+        return [self.to_view(quad_point(corners, u, v)) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+
+    def zone_handle_at(self, pos: QPointF) -> int | None:
+        if not self.look_mode:
+            return None
+        points = self.zone_points()
+        if points is None:
+            return None
+        distances = [np.hypot(p.x() - pos.x(), p.y() - pos.y()) for p in points]
+        best = int(np.argmin(distances))
+        return best if distances[best] <= HANDLE_PX else None
+
     def anchor_view(self) -> QPointF | None:
         quad = self.model.quad(self.model.current)
         if quad is None:
@@ -139,11 +176,18 @@ class FrameView(QWidget):
         painter.fillRect(rect.intersected(QRectF(self.rect())), self._checker)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self.zoom < 3)
         painter.drawImage(rect, model.frames.display[model.current])
+        if self.show_preview and self.has_preview():
+            _, image, (ox, oy) = self._preview
+            s = self.scale()
+            painter.drawImage(QRectF(rect.x() + ox * s, rect.y() + oy * s, image.width() * s, image.height() * s), image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         quad = model.quad(model.current)
         if quad is not None and not model.collecting:
-            self._paint_surface(painter, quad)
+            if self.look_mode:
+                self._paint_look(painter, quad)
+            else:
+                self._paint_surface(painter, quad)
         self._paint_pending(painter)
         if model.collects_corners() and not model.pending:
             painter.setPen(QColor("#ffffff"))
@@ -183,6 +227,21 @@ class FrameView(QWidget):
             painter.setPen(QPen(COLOR_ANCHOR, 1.5))
             painter.drawLine(QPointF(anchor.x() - 9, anchor.y()), QPointF(anchor.x() + 9, anchor.y()))
             painter.drawLine(QPointF(anchor.x(), anchor.y() - 9), QPointF(anchor.x(), anchor.y() + 9))
+
+    def _paint_look(self, painter: QPainter, quad: np.ndarray) -> None:
+        """Im Tab „Text & Look“: Fläche dezent, Zone mit Ecken zum Ziehen."""
+        painter.setPen(QPen(QColor(88, 166, 255, 110), 1))
+        painter.drawPolygon(QPolygonF([self.to_view(p) for p in quad]))
+        points = self.zone_points()
+        if points is None:
+            return
+        painter.setPen(QPen(COLOR_ANCHOR, 1.2, Qt.PenStyle.DashLine))
+        painter.drawPolygon(QPolygonF(points))
+        painter.setPen(QPen(QColor(0, 0, 0, 200), 1))
+        painter.setBrush(COLOR_ANCHOR)
+        for p in points:
+            painter.drawRect(QRectF(p.x() - 4, p.y() - 4, 8, 8))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
 
     def _paint_pending(self, painter: QPainter) -> None:
         pending = [self.to_view(p) for p in self.model.pending]
@@ -225,6 +284,10 @@ class FrameView(QWidget):
             self._drag = ("anchor", -1)
             self._move_anchor(pos)
             return
+        zone_handle = self.zone_handle_at(pos)
+        if zone_handle is not None:
+            self._drag = ("zone", zone_handle)
+            return
         corner = self.corner_at(pos)
         if corner is not None:
             self._drag = ("corner", corner)
@@ -250,10 +313,12 @@ class FrameView(QWidget):
             kind, corner = self._drag
             if kind == "corner":
                 self.model.move_corner(self.model.current, corner, self.to_source(pos), final=False)
+            elif kind == "zone":
+                self._move_zone(corner, pos)
             else:
                 self._move_anchor(pos)
             return
-        over = self.corner_at(pos) is not None
+        over = self.corner_at(pos) is not None or self.zone_handle_at(pos) is not None
         self.setCursor(Qt.CursorShape.SizeAllCursor if over else Qt.CursorShape.CrossCursor)
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
@@ -278,6 +343,27 @@ class FrameView(QWidget):
                 self.message.emit("Ecke zurückgesetzt: so wäre die Fläche kein gültiges Viereck")
         self._drag = None
         self._before = None
+
+    def _move_zone(self, handle: int, pos: QPointF) -> None:
+        """Zonen-Ecke ziehen: (0) oben links, (1) oben rechts, (2) unten rechts, (3) unten links."""
+        quad = self.model.quad(self.model.current)
+        if quad is None or self.zone is None:
+            return
+        u, v = core.to_surface(quad, self.to_source(pos, clamp=False))
+        u, v = float(np.clip(u, 0, 1)), float(np.clip(v, 0, 1))
+        u0, v0, u1, v1 = self.zone
+        gap = 0.05
+        if handle in (0, 3):
+            u0 = min(u, u1 - gap)
+        else:
+            u1 = max(u, u0 + gap)
+        if handle in (0, 1):
+            v0 = min(v, v1 - gap)
+        else:
+            v1 = max(v, v0 + gap)
+        self.zone = (round(u0, 3), round(v0, 3), round(u1, 3), round(v1, 3))
+        self.zone_changed.emit(self.zone)
+        self.update()
 
     def _move_anchor(self, pos: QPointF) -> None:
         quad = self.model.quad(self.model.current)

@@ -62,6 +62,8 @@ class StudioModel(QObject):
         self.pending: list[tuple[float, float]] = []       # Ecken, die gerade angeklickt werden
         self.collecting = False                            # nächste vier Klicks = neue Fläche
         self.dirty = False
+        self.surface_version = 0                           # zählt jede Änderung der Fläche (für die Analyse)
+        self.preview_text: dict[str, Any] = {}             # Beispieltext der Vorschau (Abschnitt editor)
         self._smoothed: np.ndarray | None = None
 
     # -- Abfragen -------------------------------------------------------------------
@@ -124,6 +126,8 @@ class StudioModel(QObject):
         self.current = 0
         self.keyframes, self.result, self.stored, self._smoothed = {}, None, None, None
         self.anchor, self.sections, self.pending, self.collecting = None, {}, [], False
+        self.preview_text = {}
+        self.surface_version += 1
         self.smoothing, self.radius, self.search = 3, core.CORNER_RADIUS, core.CORNER_SEARCH
         self.legacy_track = self._read_legacy_track(media_path)
         self._set_dirty(False)
@@ -197,6 +201,7 @@ class StudioModel(QObject):
         if result is not None:
             self.stored = None
         self._smoothed = None
+        self.surface_version += 1
         self.changed.emit()
 
     def set_smoothing(self, strength: int) -> None:
@@ -211,7 +216,18 @@ class StudioModel(QObject):
 
     def set_anchor(self, anchor: tuple[float, float]) -> None:
         self.anchor = (float(anchor[0]), float(anchor[1]))
-        self._touch()
+        self._touch(surface=False)
+
+    def set_section(self, name: str, data: dict[str, Any]) -> None:
+        """Projekt-Abschnitt (text, look …) ändern, ohne die Fläche anzufassen."""
+        if self.sections.get(name) != data:
+            self.sections[name] = data
+            self._set_dirty(True)
+
+    def set_preview_text(self, sample: dict[str, Any]) -> None:
+        if sample != self.preview_text:
+            self.preview_text = dict(sample)
+            self._set_dirty(True)
 
     def mark_saved(self) -> None:
         self._set_dirty(False)
@@ -233,6 +249,7 @@ class StudioModel(QObject):
                                           "(überschlagen) – dort die Ecken nachziehen.")
         sections = {**self.sections, EDITOR_SECTION: {
             "tool": "splash_studio", "radius": self.radius, "search": self.search,
+            "preview_text": self.preview_text,
         }}
         return core.build_project(
             self.media_path, self.source_size, quads, self.keyframes,
@@ -256,7 +273,9 @@ class StudioModel(QObject):
         editor = sections.pop(EDITOR_SECTION, {}) or {}
         self.radius = int(editor.get("radius", core.CORNER_RADIUS))
         self.search = int(editor.get("search", core.CORNER_SEARCH))
+        self.preview_text = dict(editor.get("preview_text") or {})
         self.sections = sections
+        self.surface_version += 1
         self._set_dirty(False)
         self.changed.emit()
 
@@ -289,8 +308,10 @@ class StudioModel(QObject):
         w, h = self.source_size
         return core.to_surface(quad, (x * w, y * h))
 
-    def _touch(self, *, tracking: bool = False) -> None:
+    def _touch(self, *, tracking: bool = False, surface: bool = True) -> None:
         self._smoothed = None
+        if surface:
+            self.surface_version += 1
         self._set_dirty(True)
         self.changed.emit()
         if tracking:

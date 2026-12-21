@@ -217,6 +217,8 @@ Statt eines Punktes kann der Splash einer **Fläche** folgen, z. B. dem Namenssc
 
 **Splash Studio** (`python tools/splash_studio.py [MEDIUM]`): Medium links wählen, in einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, unten rechts, unten links), das Tracking läuft im Hintergrund. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke nachziehen, das wird ein Keyframe. Mausrad zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Laufzeit-Texts, Strg+S speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
 
+Im Tab **„Text & Look“** misst das Studio die Fläche (Licht, Schärfe, Rauschen, Glanz) und schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor; hat das Projekt noch keinen Look, beginnt es mit diesen Vorschlägen. Die Frame-Ansicht zeigt den Text so, wie der Build ihn rechnet („Gerechneten Text zeigen“), für jeden Frame. Die Text-Zone ist ein Rechteck auf der Fläche, dessen Ecken sich im Bild ziehen lassen. Knöpfe springen zu den kritischen Frames (kleinste/größte Fläche, schnellste Bewegung, unschärfster, hellster, dunkelster); „Prüfen“ zeigt die kleinste Versalhöhe und die Verdeckung. Der Beispieltext ist nur für die Vorschau, beim Build kommt der Text aus der Build-Info.
+
 Ohne GUI erzeugt ein Skript das Projekt:
 
 ```powershell
@@ -436,7 +438,7 @@ Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 | Datei | Zweck |
 |---|---|
 | `track_editor.py` | Tracking-Editor (Abschnitt 5) |
-| `splash_studio.py` | Splash Studio: Fläche festlegen und verfolgen, Projekt speichern (in Arbeit: Text/Look, Splash-Test) |
+| `splash_studio.py` | Splash Studio: Fläche festlegen und verfolgen, Text und Look mit Vorschau (in Arbeit: Splash-Test) |
 | `make_splash_project.py` | Splash-Projekt (Fläche, 4 Ecken) ohne GUI erzeugen (Abschnitt 5c) |
 | `python -m qt_splash.bake.preview` | Text auf die Fläche rechnen, Vorschau und Vorschläge (Abschnitt 5d) |
 | `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |

@@ -1,5 +1,9 @@
 """Hauptfenster des Splash Studios.
 
+Bedienung (Tab „Text & Look“)
+    Zonen-Ecken ziehen      Platz für den Text auf der Fläche (Rechteck in Flächen-Koordinaten)
+    „Gerechneten Text“      Vorschau so, wie der Build ihn in jeden Frame rechnet
+
 Bedienung (Fläche)
     4 Klicks                Fläche im aktuellen Frame setzen: oben links, oben rechts, unten rechts, unten links
     Ecke ziehen             verschieben – der Frame wird Keyframe, das Tracking läuft neu
@@ -20,6 +24,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QThread, QTimer
 from PyQt6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -41,14 +46,19 @@ from PyQt6.QtWidgets import (
 
 import tracking_core as core
 from qt_splash import ProjectError, save_project
+from qt_splash.bake import TECHNIQUES, Look, TextSpec, suggested_settings
+from qt_splash.bake.settings import MIN_LEGIBLE_PX, legibility
 
+from .look_panel import LookPanel, critical_frame_reasons
 from .media import ASSETS_DIR, absolute, find_media
 from .model import InvalidSurface, StudioModel, anchor_text, sections_summary
 from .views import FrameView, Timeline
-from .workers import LoadWorker, TrackWorker
+from .workers import AnalysisWorker, LoadWorker, PreviewWorker, TrackWorker
 
 TITLE = "Splash Studio"
 TRACK_DELAY_MS = 250
+ANALYSIS_DELAY_MS = 400
+PREVIEW_DELAY_MS = 60
 
 
 class MainWindow(QMainWindow):
@@ -65,12 +75,27 @@ class MainWindow(QMainWindow):
         self._track_timer.timeout.connect(self._start_tracking)
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._play_tick)
+        # Analyse und Vorschau („Text & Look“)
+        self._crops = None
+        self._analysis = None
+        self._suggestions = None
+        self._analysed_version = -1
+        self._analysis_gen = 0
+        self._analysis_worker: AnalysisWorker | None = None
+        self._analysis_timer = QTimer(self, singleShot=True, interval=ANALYSIS_DELAY_MS)
+        self._analysis_timer.timeout.connect(self._start_analysis)
+        self._preview_gen = 0
+        self._preview_worker: PreviewWorker | None = None
+        self._renderer = None
+        self._preview_timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS)
+        self._preview_timer.timeout.connect(self._start_preview)
 
         self.setAcceptDrops(True)
         self.resize(1400, 900)
         self._build_ui()
         self._build_actions()
         self.model.changed.connect(self._refresh)
+        self.model.changed.connect(self._schedule_preview)
         self.model.tracking_needed.connect(self._schedule_tracking)
         self.model.dirty_changed.connect(lambda _: self._update_title())
         self.rescan_media()
@@ -92,9 +117,13 @@ class MainWindow(QMainWindow):
         self.frame_label = QLabel("–")
         fit_btn = QPushButton("Einpassen (F)")
         fit_btn.clicked.connect(self.view.fit)
+        self.preview_check = QCheckBox("Gerechneten Text zeigen")
+        self.preview_check.setChecked(True)
+        self.preview_check.toggled.connect(self._toggle_preview)
         controls = QHBoxLayout()
         controls.addWidget(self.play_btn)
         controls.addWidget(self.frame_label, 1)
+        controls.addWidget(self.preview_check)
         controls.addWidget(fit_btn)
         center = QWidget()
         center_layout = QVBoxLayout(center)
@@ -108,11 +137,20 @@ class MainWindow(QMainWindow):
         splitter.addWidget(center)
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_surface_panel(), "Fläche")
+        self.look_panel = LookPanel()
+        self.look_panel.settings_changed.connect(self._settings_edited)
+        self.look_panel.content_changed.connect(self._content_edited)
+        self.look_panel.apply_suggestions.connect(self.apply_suggestions)
+        self.look_panel.reanalyse.connect(lambda: self._ensure_analysis(force=True))
+        self.look_panel.frame_requested.connect(self.model.set_frame)
+        self.tabs.addTab(self.look_panel, "Text && Look")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.view.zone_changed.connect(self.look_panel.set_area)
         splitter.addWidget(self.tabs)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 4)
         splitter.setStretchFactor(2, 1)
-        splitter.setSizes([260, 840, 300])
+        splitter.setSizes([240, 800, 400])
         self.setCentralWidget(splitter)
 
         self.progress = QProgressBar()
@@ -308,6 +346,7 @@ class MainWindow(QMainWindow):
 
     def _on_loaded(self, path: Path, stack: core.FrameStack) -> None:
         self.progress.setVisible(False)
+        self._forget_analysis()
         self.model.load(stack, path)
         self.view.fit()
         message = f"{path.name}: {len(stack)} Frames, {stack.source_size[0]}×{stack.source_size[1]} px"
@@ -325,8 +364,10 @@ class MainWindow(QMainWindow):
                 self._schedule_tracking()     # Treffer-Qualität neu bestimmen
         elif self.model.legacy_track is not None:
             message += " · alte .track.json: deren Textposition wird übernommen"
+        self._load_look_settings()
         self.statusBar().showMessage(message, 8000)
         self._refresh()
+        self._ensure_analysis()
 
     # -------------------------------------------------------------- Tracking
 
@@ -380,6 +421,7 @@ class MainWindow(QMainWindow):
             self._track_worker = None
             self.progress.setVisible(False)
             self._refresh()
+            self._ensure_analysis()
 
     def tracking_running(self) -> bool:
         return self._track_timer.isActive() or (self._track_worker is not None and self._track_worker.isRunning())
@@ -401,6 +443,182 @@ class MainWindow(QMainWindow):
 
     def _apply_tracking_options(self) -> None:
         self.model.set_tracking_options(self.radius_spin.value(), self.search_spin.value())
+
+    # ------------------------------------------------- Analyse und Vorschau
+
+    def look_tab_active(self) -> bool:
+        return self.tabs.currentWidget() is self.look_panel
+
+    def _tab_changed(self) -> None:
+        self.view.look_mode = self.look_tab_active()
+        self.view.update()
+        self._ensure_analysis()
+        self._schedule_preview()
+
+    def _forget_analysis(self) -> None:
+        if self._analysis_worker is not None:
+            self._retire(self._analysis_worker)
+            self._analysis_worker = None
+        self._crops = self._analysis = self._suggestions = self._renderer = None
+        self._analysed_version = -1
+        self.view.set_preview(-1, None)
+        self.look_panel.set_analysis_text("Noch nicht analysiert – erst die Fläche vollständig verfolgen.", suggestions=False)
+        self.look_panel.set_critical_frames([])
+
+    def _load_look_settings(self) -> None:
+        """Einstellungen aus dem Projekt in den Tab; ohne Projekt-Einstellungen die Standardwerte."""
+        try:
+            spec = TextSpec.from_dict(self.model.sections.get("text"))
+            look = Look.from_dict(self.model.sections.get("look"))
+        except (TypeError, ValueError) as exc:
+            self.statusBar().showMessage(f"Text-/Look-Einstellungen im Projekt ungültig, Standardwerte: {exc}", 8000)
+            spec, look = TextSpec(), Look()
+        self.look_panel.set_settings(spec, look)
+        self.look_panel.set_sample(self.model.preview_text)
+        self.view.zone = spec.area
+
+    def analysis_running(self) -> bool:
+        return self._analysis_timer.isActive() or (
+            self._analysis_worker is not None and self._analysis_worker.isRunning()
+        )
+
+    def _ensure_analysis(self, *, force: bool = False) -> None:
+        """Fläche messen, sobald der Tab offen ist und die Fläche sich geändert hat."""
+        if self.model.frames is None or not (self.look_tab_active() or force):
+            return
+        if not force and self._analysed_version == self.model.surface_version:
+            return
+        self._analysis_timer.start()
+
+    def _start_analysis(self) -> None:
+        model = self.model
+        if self.tracking_running():
+            return                        # nach dem Tracking geht es von selbst weiter
+        try:
+            project = model.to_project()
+        except ValueError as exc:
+            self.look_panel.set_analysis_text(f"Noch nicht möglich: {exc}", suggestions=False)
+            return
+        if self._analysis_worker is not None:
+            self._retire(self._analysis_worker)
+        self._analysis_gen += 1
+        worker = AnalysisWorker(self._analysis_gen, model.media_path, project)
+        worker.progress.connect(self._on_progress)
+        worker.done.connect(lambda g, c, a, sug, v=model.surface_version: self._on_analysed(g, c, a, sug, v))
+        worker.failed.connect(self._on_analysis_failed)
+        worker.finished.connect(lambda: self.progress.setVisible(self.tracking_running()))
+        self._analysis_worker = worker
+        self.look_panel.set_analysis_text("Fläche wird gemessen …", suggestions=False)
+        self.progress.setVisible(True)
+        worker.start()
+
+    def _on_analysis_failed(self, generation: int, message: str) -> None:
+        if generation == self._analysis_gen:
+            self.look_panel.set_analysis_text(f"Analyse fehlgeschlagen: {message}", suggestions=False)
+
+    def _on_analysed(self, generation: int, crops, analysis, suggestions, version: int) -> None:  # noqa: ANN001
+        if generation != self._analysis_gen:
+            return
+        self._crops, self._analysis, self._suggestions = crops, analysis, suggestions
+        self._analysed_version = version
+        self._renderer = None
+        a, sug = analysis, suggestions
+        lines = [
+            f"{sug.material} · Seitenverhältnis {a.aspect:.2f} · Glanz {a.gloss:.2f}",
+            f"Unschärfe {a.blur_equivalent.min():.1f}–{a.blur_equivalent.max():.1f} px · Verschluss {a.shutter:.2f}"
+            f" · Rauschen bis {a.noise.max() * 255:.1f}/255",
+            f"Vorschlag: {TECHNIQUES[sug.technique]}, Farbe {sug.color}, Schrift {sug.font}, Licht von {sug.light_from:.0f}°",
+            *(f"Hinweis: {note}" for note in sug.notes),
+        ]
+        self.look_panel.set_analysis_text("\n".join(lines), suggestions=True)
+        self.look_panel.set_critical_frames(critical_frame_reasons(analysis))
+        if "look" not in self.model.sections and "text" not in self.model.sections:
+            self.apply_suggestions()     # noch nichts eingestellt: mit den Vorschlägen beginnen
+        self._schedule_preview()
+
+    def apply_suggestions(self) -> None:
+        if self._suggestions is None:
+            return
+        spec, look = suggested_settings(self._suggestions)
+        self.look_panel.set_settings(spec, look)
+        self._settings_edited()
+
+    def _settings_edited(self) -> None:
+        try:
+            spec, look = self.look_panel.spec(), self.look_panel.look()
+        except ValueError as exc:
+            self.look_panel.set_check_text(f"Ungültige Einstellung: {exc}")
+            return
+        self.model.set_section("text", spec.to_dict())
+        self.model.set_section("look", look.to_dict())
+        self.view.zone = spec.area
+        self.view.update()
+        self._schedule_preview()
+
+    def _content_edited(self) -> None:
+        self.model.set_preview_text(self.look_panel.sample())
+        self._schedule_preview()
+
+    def _toggle_preview(self, on: bool) -> None:
+        self.view.show_preview = on
+        self.view.update()
+        self._schedule_preview()
+
+    def _schedule_preview(self) -> None:
+        if self._analysis is not None and self.preview_check.isChecked():
+            self._preview_timer.start()
+
+    def preview_running(self) -> bool:
+        return self._preview_timer.isActive() or (self._preview_worker is not None and self._preview_worker.isRunning())
+
+    def _start_preview(self) -> None:
+        if self._analysis is None or self._crops is None or self.model.frames is None:
+            return
+        try:
+            spec, look = self.look_panel.spec(), self.look_panel.look()
+        except ValueError as exc:
+            self.look_panel.set_check_text(f"Ungültige Einstellung: {exc}")
+            return
+        if self._preview_worker is not None and self._preview_worker.isRunning():
+            self._preview_timer.start()   # erst den laufenden Frame fertig rechnen lassen
+            return
+        frame = self.model.current
+        self._preview_gen += 1
+        worker = PreviewWorker(self._preview_gen, self._crops[frame], self._analysis,
+                               self.look_panel.content(), spec, look, self._renderer)
+        worker.done.connect(lambda g, r, ren, f=frame: self._on_preview(g, r, ren, f))
+        worker.failed.connect(lambda g, m: self.look_panel.set_check_text(f"Vorschau fehlgeschlagen: {m}"))
+        self._preview_worker = worker
+        worker.start()
+
+    def _on_preview(self, generation: int, rendered, renderer, frame: int) -> None:  # noqa: ANN001
+        self._renderer = renderer
+        if generation != self._preview_gen:
+            return
+        self.view.set_preview(frame, rendered.rgba, rendered.origin)
+        smallest, worst = legibility(renderer.layout, self._analysis, renderer.size[1])
+        notes = [f"Kleinste Versalhöhe {smallest:.1f} px (Frame {worst})"
+                 + (" – zu klein, größer oder weniger Zeilen" if smallest < MIN_LEGIBLE_PX else "")]
+        if not renderer.layout.fits:
+            notes.append("Der Text passt selbst in kleinster Schrift nicht in die Zone")
+        if renderer.look.occlusion:
+            notes.append(f"In Frame {frame} verdeckt: {rendered.occluded:.0%}")
+        if self._analysed_version != self.model.surface_version:
+            notes.append("Fläche seit der Messung geändert – wird neu gemessen")
+        self.look_panel.set_check_text("\n".join(notes))
+
+    def wait_for_preview(self, timeout_ms: int = 30_000) -> bool:
+        """Für Tests: wartet auf Analyse und Vorschau."""
+        from PyQt6.QtWidgets import QApplication
+
+        deadline = time.monotonic() + timeout_ms / 1000
+        quiet = 0                         # mehrmals nacheinander ruhig: Signale zwischen den Schritten abwarten
+        while quiet < 5 and time.monotonic() < deadline:
+            QApplication.processEvents()
+            busy = self.analysis_running() or self.preview_running() or self.tracking_running()
+            quiet = 0 if busy else quiet + 1
+            time.sleep(0.01)
+        return quiet >= 5
 
     # ---------------------------------------------------------- Bedienung
 
@@ -550,7 +768,10 @@ class MainWindow(QMainWindow):
             return
         self._play_timer.stop()
         self._stop_tracking()
-        for worker in [self._load_worker, self._track_worker, *self._old_workers]:
+        self._analysis_timer.stop()
+        self._preview_timer.stop()
+        for worker in [self._load_worker, self._track_worker, self._analysis_worker, self._preview_worker,
+                       *self._old_workers]:
             if worker is not None:
                 worker.requestInterruption()
                 worker.wait()
