@@ -8,6 +8,16 @@ import logging
 
 from .config import SplashConfig, SplashLink
 from .paths import app_base_dir, resource_path
+from .project import (
+    ProjectError,
+    SplashProject,
+    SurfaceTrack,
+    load_project,
+    load_text_track,
+    project_path,
+    quad_point,
+    save_project,
+)
 from .screen import SplashScreen
 from .sources import SourceError
 from .tracking import TrackData, TrackError, load_track, save_track, sidecar_path
@@ -15,16 +25,24 @@ from .tracking import TrackData, TrackError, load_track, save_track, sidecar_pat
 __version__ = "1.1.0"
 
 __all__ = [
+    "ProjectError",
     "SourceError",
     "SplashConfig",
     "SplashLink",
+    "SplashProject",
     "SplashScreen",
+    "SurfaceTrack",
     "TrackData",
     "TrackError",
     "__version__",
     "app_base_dir",
+    "load_project",
+    "load_text_track",
     "load_track",
+    "project_path",
+    "quad_point",
     "resource_path",
+    "save_project",
     "save_track",
     "sidecar_path",
 ]

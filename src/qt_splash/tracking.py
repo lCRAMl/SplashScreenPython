@@ -53,12 +53,15 @@ class TrackData:
         return x + self.offset[0], y + self.offset[1]
 
 
-def sidecar_path(media: str | os.PathLike[str]) -> Path:
-    """``splash.webp`` → ``splash.track.json``; PNG-Ordner ``frames/`` → ``frames.track.json`` daneben."""
+def sidecar_path(media: str | os.PathLike[str], suffix: str = SUFFIX) -> Path:
+    """``splash.webp`` → ``splash.track.json``; PNG-Ordner ``frames/`` → ``frames.track.json`` daneben.
+
+    ``suffix`` wählt eine andere Begleitdatei, z. B. ``.splash.json`` für ein Splash-Projekt.
+    """
     path = Path(media)
     if path.is_dir() or not path.suffix:
-        return path.parent / f"{path.name}{SUFFIX}"
-    return path.with_suffix(SUFFIX)
+        return path.parent / f"{path.name}{suffix}"
+    return path.with_suffix(suffix)
 
 
 def _pair(value: Any, name: str) -> Point:

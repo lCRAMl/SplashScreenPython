@@ -37,8 +37,9 @@ from PyQt6.QtWidgets import QWidget
 from .config import SplashConfig, SplashLink
 from .outlined_text import OutlinedTextBlock, build_text_lines
 from .paths import resource_path
+from .project import load_text_track, project_path
 from .sources import FrameSource, SourceError, open_source
-from .tracking import TrackData, TrackError, load_track, sidecar_path
+from .tracking import TrackData, TrackError, sidecar_path
 
 log = logging.getLogger(__name__)
 
@@ -62,9 +63,10 @@ class SplashScreen(QWidget):
     Fehlt das Medium oder ist es nicht lesbar, erscheint nur der Text und es wird
     eine Warnung über ``logging`` ausgegeben – das Programm startet trotzdem.
 
-    Liegt neben dem Medium eine ``*.track.json`` (siehe ``tools/track_editor.py``),
-    folgt der Text dem darin gespeicherten Bildpunkt. ``tracking=`` gibt eine
-    andere Datei an, ``SplashConfig(follow_tracking=False)`` schaltet es ab.
+    Liegt neben dem Medium ein Splash-Projekt ``*.splash.json`` (Fläche pro Frame)
+    oder eine ``*.track.json`` (Bildpunkt pro Frame), folgt der Text der Fläche
+    bzw. dem Punkt; das Projekt hat Vorrang. ``tracking=`` gibt eine der beiden
+    Dateien direkt an, ``SplashConfig(follow_tracking=False)`` schaltet es ab.
     """
 
     closed = pyqtSignal()
@@ -229,11 +231,17 @@ class SplashScreen(QWidget):
     ) -> TrackData | None:
         if not self._config.follow_tracking or (tracking is None and animation is None):
             return None
-        path = resource_path(tracking) if tracking is not None else sidecar_path(resource_path(animation))
-        if tracking is None and not path.is_file():
-            return None  # keine Tracking-Datei neben dem Medium – statischer Text
+        if tracking is not None:
+            path = resource_path(tracking)
+        else:
+            # Neben dem Medium: Splash-Projekt vor der älteren Tracking-Datei
+            media = resource_path(animation)
+            candidates = [p for p in (project_path(media), sidecar_path(media)) if p.is_file()]
+            if not candidates:
+                return None  # keine Tracking-Datei neben dem Medium – statischer Text
+            path = candidates[0]
         try:
-            track = load_track(path)
+            track = load_text_track(path)
         except TrackError as exc:
             log.warning("Tracking ignoriert: %s", exc)
             return None

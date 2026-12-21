@@ -1,9 +1,17 @@
-"""Tracking-Kern des Editors: Frames laden, Bildpunkt verfolgen, Pfad glätten.
+"""Tracking-Kern: Frames laden, Bildpunkt oder Fläche verfolgen, Pfad glätten.
 
 Ohne GUI-Widgets, damit er testbar bleibt. Benötigt ``pip install -e ".[tools]"``
 (opencv-python, numpy, scipy).
 
-Verfahren: Um jeden Keyframe wird ein quadratischer Bildausschnitt (Patch) als
+Zwei Verfahren:
+
+- ``track()`` – ein Bildpunkt für den Tracking-Editor (siehe unten).
+- ``track_corners()`` – die vier Ecken einer Fläche (z. B. die Schrauben eines
+  Schilds) für ein Splash-Projekt: Frame für Frame gesucht, gegen den Keyframe
+  nachkorrigiert, verdeckte Ecken aus den drei sichtbaren geschätzt. Details am
+  Abschnitt „Fläche“ weiter unten.
+
+Punkt-Verfahren: Um jeden Keyframe wird ein quadratischer Bildausschnitt (Patch) als
 Vorlage genommen und per ECC (``cv2.findTransformECC``, affin) in den folgenden
 bzw. vorherigen Frames wiedergefunden. Affin statt reiner Verschiebung, weil
 glatte Flächen (z. B. eine Karte) sich leicht drehen – ausgegeben wird trotzdem
@@ -25,6 +33,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage, QImageReader, QPainter
 from scipy.signal import savgol_filter
 
+from qt_splash.project import Quad, SplashProject, SurfaceTrack
 from qt_splash.sources import png_sequence_files
 
 Point = tuple[float, float]
@@ -108,9 +117,11 @@ def load_frames(
     path: Path,
     *,
     display_max: int = 960,
+    with_display: bool = True,
     progress: Progress | None = None,
     cancelled: IsCancelled | None = None,
 ) -> FrameStack:
+    """Alle Frames als Graustufen; ``with_display=False`` spart die Anzeige-Bilder (ohne GUI)."""
     display: list[QImage] = []
     gray: list[np.ndarray] = []
     delays: list[int] = []
@@ -125,13 +136,14 @@ def load_frames(
             image = image.scaled(*size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
         gray.append(gray_array(image))
-        shown = image
-        if max(size) > display_max:
-            shown = image.scaled(
-                display_max, display_max,
-                Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
-            )
-        display.append(shown.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
+        if with_display:
+            shown = image
+            if max(size) > display_max:
+                shown = image.scaled(
+                    display_max, display_max,
+                    Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+                )
+            display.append(shown.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
         delays.append(delay)
         if progress is not None:
             progress(len(gray), total)
@@ -225,13 +237,31 @@ def track(
 ) -> TrackResult:
     """Pfad über alle Frames aus den Keyframes (Pixelkoordinaten)."""
     n = len(gray)
+    keys = _valid_keys(keyframes, n)
+    tick = _ticker(_step_count(n, keys), progress, cancelled)
+    points, confidence = _track_between_keyframes(
+        n, {k: keyframes[k] for k in keys},
+        lambda key, point, frames: _track_run(gray, key, point, frames, radius, tick),
+    )
+    return TrackResult(points, confidence)
+
+
+Runner = Callable[[int, Point, Sequence[int]], tuple[np.ndarray, np.ndarray]]
+
+
+def _valid_keys(keyframes: Mapping[int, object], n: int) -> list[int]:
     keys = sorted(k for k in keyframes if 0 <= k < n)
     if not keys:
         raise ValueError("Mindestens ein Keyframe nötig")
+    return keys
 
-    points = np.zeros((n, 2))
-    confidence = np.zeros(n)
-    total = (keys[0]) + (n - 1 - keys[-1]) + 2 * sum(b - a - 1 for a, b in zip(keys, keys[1:]))
+
+def _step_count(n: int, keys: Sequence[int]) -> int:
+    """Frames, die ein Durchlauf verfolgt (zwischen zwei Keyframes doppelt)."""
+    return keys[0] + (n - 1 - keys[-1]) + 2 * sum(b - a - 1 for a, b in zip(keys, keys[1:]))
+
+
+def _ticker(total: int, progress: Progress | None, cancelled: IsCancelled | None) -> Callable[[], None]:
     done = 0
 
     def tick() -> None:
@@ -242,6 +272,22 @@ def track(
         if progress is not None:
             progress(done, total)
 
+    return tick
+
+
+def _track_between_keyframes(n: int, keyframes: Mapping[int, object], run: Runner) -> tuple[np.ndarray, np.ndarray]:
+    """Gemeinsamer Ablauf aller Tracker.
+
+    Vor dem ersten und nach dem letzten Keyframe wird in eine Richtung verfolgt,
+    zwischen zwei Keyframes von beiden Seiten und nach Nähe × Konfidenz überblendet.
+    ``run(key, value, frames)`` verfolgt ``value`` aus Frame ``key`` durch ``frames``.
+    ``value`` ist ein Punkt (2,) oder ein Viereck (4, 2); die Konfidenz hat die Form
+    ohne die letzte Achse, also () bzw. (4,).
+    """
+    keys = sorted(keyframes)
+    shape = np.shape(keyframes[keys[0]])
+    points = np.zeros((n, *shape))
+    confidence = np.zeros((n, *shape[:-1]))
     for k in keys:
         points[k] = keyframes[k]
         confidence[k] = 1.0
@@ -249,27 +295,26 @@ def track(
     first, last = keys[0], keys[-1]
     if first > 0:
         frames = list(range(first - 1, -1, -1))
-        points[frames], confidence[frames] = _track_run(gray, first, keyframes[first], frames, radius, tick)
+        points[frames], confidence[frames] = run(first, keyframes[first], frames)
     if last < n - 1:
         frames = list(range(last + 1, n))
-        points[frames], confidence[frames] = _track_run(gray, last, keyframes[last], frames, radius, tick)
+        points[frames], confidence[frames] = run(last, keyframes[last], frames)
 
     for a, b in zip(keys, keys[1:]):
         if b - a < 2:
             continue
         frames = list(range(a + 1, b))
-        fwd_p, fwd_c = _track_run(gray, a, keyframes[a], frames, radius, tick)
-        bwd_p, bwd_c = _track_run(gray, b, keyframes[b], frames[::-1], radius, tick)
+        fwd_p, fwd_c = run(a, keyframes[a], frames)
+        bwd_p, bwd_c = run(b, keyframes[b], frames[::-1])
         bwd_p, bwd_c = bwd_p[::-1], bwd_c[::-1]
         # Nähe zum Keyframe × Konfidenz; ohne Konfidenz bleibt die lineare Überblendung
-        t = (np.array(frames) - a) / (b - a)
+        t = ((np.array(frames) - a) / (b - a)).reshape((-1,) + (1,) * (fwd_c.ndim - 1))
         wa = (1 - t) * np.maximum(fwd_c, 1e-3)
         wb = t * np.maximum(bwd_c, 1e-3)
         norm = wa + wb
-        points[frames] = (wa[:, None] * fwd_p + wb[:, None] * bwd_p) / norm[:, None]
+        points[frames] = (wa[..., None] * fwd_p + wb[..., None] * bwd_p) / norm[..., None]
         confidence[frames] = (wa * fwd_c + wb * bwd_c) / norm
-
-    return TrackResult(points, confidence)
+    return points, confidence
 
 
 def smooth(points: np.ndarray, strength: int, keyframes: Mapping[int, Point] | None = None) -> np.ndarray:
@@ -290,3 +335,225 @@ def smooth(points: np.ndarray, strength: int, keyframes: Mapping[int, Point] | N
             residual = [keyframes[k][axis] - result[k, axis] for k in keys]
             result[:, axis] += np.interp(frames, keys, residual)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Fläche: vier Ecken, Frame für Frame
+# ---------------------------------------------------------------------------
+#
+# Anders als track() wird jeder Frame mit seinem Vorgänger verglichen, nicht mit
+# der Vorlage des Keyframes. So bleibt eine Ecke auch dann gefunden, wenn die
+# Fläche im Lauf des Videos deutlich größer wird, kippt oder sich dreht (beim
+# Pokal-Video verlor track() die Schrauben nach ~5 Frames, dieser Weg hielt alle
+# 145). Die Vorlage stammt immer aus dem letzten Frame, in dem die Ecke sicher
+# gefunden wurde; ist sie kurz verdeckt, läuft die Vorhersage mit der Bewegung weiter.
+
+CORNER_RADIUS = 11   # Vorlage: (2·r+1)² Pixel um die Ecke
+CORNER_SEARCH = 28   # Suchbereich um die vorhergesagte Position, in px
+LOST_SCORE = 0.5     # darunter gilt die Ecke im Frame als nicht gefunden
+REFINE_SEARCH = 3    # Feinsuche gegen den Keyframe: ±px um die grobe Position
+REFINE_SCORE = 0.6   # darunter bleibt die grobe Position (z. B. Ecke stark verändert)
+
+QuadPoints = Sequence[Point]   # vier Ecken: oben links, oben rechts, unten rechts, unten links
+
+
+@dataclass
+class QuadTrackResult:
+    quads: np.ndarray        # (n, 4, 2) Pixel in Originalgröße
+    confidence: np.ndarray   # (n, 4) 0..1 je Ecke, Keyframes = 1
+
+
+def _subpixel_peak(res: np.ndarray, x: int, y: int) -> tuple[float, float]:
+    """Maximum der Korrelation auf Bruchteile eines Pixels (Parabel durch die Nachbarn)."""
+    def offset(a: float, b: float, c: float) -> float:
+        d = a - 2 * b + c
+        return 0.0 if abs(d) < 1e-9 else float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+
+    h, w = res.shape
+    dx = offset(res[y, x - 1], res[y, x], res[y, x + 1]) if 0 < x < w - 1 else 0.0
+    dy = offset(res[y - 1, x], res[y, x], res[y + 1, x]) if 0 < y < h - 1 else 0.0
+    return x + dx, y + dy
+
+
+def _match_corner(
+    prev: np.ndarray, cur: np.ndarray, point: np.ndarray, predicted: np.ndarray, radius: int, search: int
+) -> tuple[np.ndarray | None, float]:
+    """Sucht den Ausschnitt um ``point`` aus ``prev`` in ``cur`` in der Nähe von ``predicted``."""
+    h, w = prev.shape
+    tx, ty = int(round(point[0])), int(round(point[1]))
+    if not (radius <= tx < w - radius and radius <= ty < h - radius):
+        return None, 0.0
+    template = prev[ty - radius:ty + radius + 1, tx - radius:tx + radius + 1]
+    if template.std() < 1.0:
+        return None, 0.0  # einfarbig – nichts, woran man die Ecke erkennt
+    px, py = int(round(predicted[0])), int(round(predicted[1]))
+    x0, y0 = max(0, px - radius - search), max(0, py - radius - search)
+    x1, y1 = min(w, px + radius + search + 1), min(h, py + radius + search + 1)
+    window = cur[y0:y1, x0:x1]
+    if window.shape[0] <= template.shape[0] or window.shape[1] <= template.shape[1]:
+        return None, 0.0
+    res = cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (mx, my) = cv2.minMaxLoc(res)
+    sx, sy = _subpixel_peak(res, mx, my)
+    found = np.array([x0 + sx + radius, y0 + sy + radius]) + (point - (tx, ty))
+    return found, float(score)
+
+
+def _refine_against_key(
+    key_image: np.ndarray,
+    key_quad: np.ndarray,
+    image: np.ndarray,
+    quad: np.ndarray,
+    visible: np.ndarray,
+    radius: int,
+    *,
+    search: int = REFINE_SEARCH,
+    iterations: int = 2,
+) -> np.ndarray:
+    """Feinsuche jeder sichtbaren Ecke mit dem Ausschnitt aus dem Keyframe.
+
+    Aus den vier (groben) Ecken ergibt sich die Verzerrung Keyframe → Frame. Mit
+    ihr wird der Ausschnitt um jede Ecke aus dem Keyframe so verformt, wie er im
+    Frame aussehen sollte, und dort fein gesucht. Die Referenz ist damit immer der
+    Keyframe – Fehler addieren sich nicht von Frame zu Frame.
+    """
+    h, w = image.shape
+    size = 2 * radius + 1
+    quad = quad.copy()
+    for _ in range(iterations):
+        warp = cv2.getPerspectiveTransform(np.float32(key_quad), np.float32(quad))
+        for c in np.nonzero(visible)[0]:
+            tx, ty = int(round(quad[c, 0])), int(round(quad[c, 1]))
+            x0, y0 = tx - radius - search, ty - radius - search
+            if x0 < 0 or y0 < 0 or tx + radius + search + 1 > w or ty + radius + search + 1 > h:
+                continue
+            # Keyframe → Ausschnitt-Koordinaten: Pixel (radius, radius) liegt auf (tx, ty)
+            shift = np.array([[1, 0, radius - tx], [0, 1, radius - ty], [0, 0, 1]], dtype=np.float64)
+            template = cv2.warpPerspective(key_image, shift @ warp, (size, size), flags=cv2.INTER_LINEAR)
+            if template.std() < 1.0:
+                continue
+            window = image[y0:ty + radius + search + 1, x0:tx + radius + search + 1]
+            res = cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (mx, my) = cv2.minMaxLoc(res)
+            if score < REFINE_SCORE:
+                continue
+            sx, sy = _subpixel_peak(res, mx, my)
+            quad[c] += (sx - search, sy - search)
+    return quad
+
+
+def _follow_quad(
+    gray: Sequence[np.ndarray],
+    key: int,
+    key_quad: QuadPoints,
+    frames: Sequence[int],
+    radius: int,
+    search: int,
+    tick: Callable[[], None],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Verfolgt ein Viereck aus Frame ``key`` Frame für Frame durch ``frames`` (eine Richtung)."""
+    quads = np.empty((len(frames), 4, 2))
+    confidence = np.zeros((len(frames), 4))
+    key_quad = np.asarray(key_quad, dtype=float)
+    ref_frame = [key] * 4                 # je Ecke: letzter Frame, in dem sie sicher gefunden wurde
+    ref_point = key_quad.copy()
+    last = key_quad.copy()
+    velocity = np.zeros((4, 2))
+    for i, frame in enumerate(frames):
+        tick()
+        predicted = last + velocity
+        current = predicted.copy()
+        score = np.zeros(4)
+        for c in range(4):
+            found, score[c] = _match_corner(
+                gray[ref_frame[c]], gray[frame], ref_point[c], predicted[c], radius, search
+            )
+            if found is not None and score[c] >= LOST_SCORE:
+                current[c] = found
+        visible = score >= LOST_SCORE
+        if visible.sum() == 3:
+            # Die Fläche ist starr: verdeckte Ecke aus der Bewegung der drei sichtbaren
+            moved = cv2.getAffineTransform(np.float32(last[visible]), np.float32(current[visible]))
+            hidden = int(np.nonzero(~visible)[0][0])
+            current[hidden] = moved @ (*last[hidden], 1.0)
+        if visible.sum() >= 3:
+            current = _refine_against_key(gray[key], key_quad, gray[frame], current, visible, radius)
+        for c in np.nonzero(visible)[0]:
+            ref_frame[c], ref_point[c] = frame, current[c]
+        velocity = np.where(visible[:, None], 0.6 * velocity + 0.4 * (current - last), 0.8 * velocity)
+        last = current
+        quads[i] = current
+        confidence[i] = np.maximum(score, 0.0)
+    return quads, confidence
+
+
+def track_corners(
+    gray: Sequence[np.ndarray],
+    keyframes: Mapping[int, QuadPoints],
+    *,
+    radius: int = CORNER_RADIUS,
+    search: int = CORNER_SEARCH,
+    progress: Progress | None = None,
+    cancelled: IsCancelled | None = None,
+) -> QuadTrackResult:
+    """Die vier Ecken einer Fläche über alle Frames, aus Keyframe-Vierecken (Pixel)."""
+    n = len(gray)
+    keys = _valid_keys(keyframes, n)
+    for k in keys:
+        if len(keyframes[k]) != 4:
+            raise ValueError(f"Keyframe {k} braucht vier Ecken")
+    tick = _ticker(_step_count(n, keys), progress, cancelled)
+    quads, confidence = _track_between_keyframes(
+        n, {k: np.asarray(keyframes[k], dtype=float) for k in keys},
+        lambda key, quad, frames: _follow_quad(gray, key, quad, frames, radius, search, tick),
+    )
+    return QuadTrackResult(quads, confidence)
+
+
+def smooth_quads(
+    quads: np.ndarray, strength: int, keyframes: Mapping[int, QuadPoints] | None = None
+) -> np.ndarray:
+    """Glättet jede Ecke wie smooth(); Keyframe-Vierecke bleiben exakt."""
+    result = np.asarray(quads, dtype=float).copy()
+    for corner in range(4):
+        corner_keys = {k: q[corner] for k, q in (keyframes or {}).items()}
+        result[:, corner] = smooth(result[:, corner], strength, corner_keys)
+    return result
+
+
+def to_surface(quad: QuadPoints, point: Point) -> Point:
+    """Bildpunkt → Flächen-Koordinaten (u, v) im Viereck ``quad`` (Umkehrung von quad_point)."""
+    unit = np.float32([(0, 0), (1, 0), (1, 1), (0, 1)])
+    h = cv2.getPerspectiveTransform(np.float32(quad), unit)
+    u, v = cv2.perspectiveTransform(np.float32([[point]]), h)[0, 0]
+    return float(u), float(v)
+
+
+def build_project(
+    media: Path,
+    source_size: tuple[int, int],
+    quads: np.ndarray,
+    keyframes: Mapping[int, QuadPoints],
+    *,
+    smoothing: int = 0,
+    anchor: Point = (0.5, 0.5),
+    sections: Mapping[str, object] | None = None,
+) -> SplashProject:
+    """Pixel-Vierecke → Splash-Projekt (relativ zur Bildgröße)."""
+    w, h = source_size
+
+    def relative(quad: QuadPoints) -> Quad:
+        return tuple((float(x) / w, float(y) / h) for x, y in quad)  # type: ignore[return-value]
+
+    return SplashProject(
+        media=media.name,
+        source_size=(w, h),
+        surface=SurfaceTrack(
+            frame_count=len(quads),
+            quads=tuple(relative(q) for q in quads),
+            keyframes={k: relative(q) for k, q in keyframes.items()},
+            smoothing=smoothing,
+        ),
+        anchor=anchor,
+        sections=dict(sections or {}),
+    )

@@ -211,6 +211,37 @@ splash = SplashScreen(
 
 `points` enthält einen bereits geglätteten Punkt pro Frame, `offset` ist der Abstand des Textankers zum Punkt. Beide Werte sind relativ zur Bildgröße (0..1), damit sie auch bei `SplashConfig.size` passen. `editor` braucht nur der Editor zum Weiterbearbeiten.
 
+### c) Fläche statt Punkt: Splash-Projekt `*.splash.json`
+
+Statt eines Punktes kann der Splash einer **Fläche** folgen, z. B. dem Namensschild eines Pokals: vier Ecken pro Frame, die auch Drehung, Größe und Perspektive mitbringen. Das ist die Grundlage dafür, Text später passend auf die Fläche zu rechnen (Splash Studio, in Arbeit). Bis dahin erzeugt ein Skript das Projekt:
+
+```powershell
+python tools/make_splash_project.py assets/splashvid/splash_ChristinaRicci.webp `
+    --frame 25 --corners 272.5,931 563.5,890 582.5,1011 287.5,1055
+```
+
+- **Ecken** in Pixeln, Reihenfolge oben links, oben rechts, unten rechts, unten links, im Frame `--frame` (ab 0). Gut geeignet sind kleine, kontrastreiche Punkte auf der Fläche, etwa Schrauben.
+- **Verfolgung:** Frame für Frame, gegen den Keyframe nachkorrigiert (keine Drift), verdeckte Ecken werden aus den drei sichtbaren geschätzt. Die Ausgabe nennt den schlechtesten Treffer je Ecke und unsichere Frames.
+- **Laufzeit-Text:** Der Anker des Textes liegt auf der Fläche (`anchor`, 0..1). Liegt schon eine `*.track.json` neben dem Video, übernimmt das Skript deren Textposition; sonst die Mitte oder `--anchor u,v`.
+- **Vorrang:** Liegen `splash.splash.json` und `splash.track.json` neben dem Medium, nimmt der Splash das Projekt. `tracking=` akzeptiert beide Formate.
+
+```json
+{
+  "format": "qt_splash-project",
+  "version": 1,
+  "media": "splash_ChristinaRicci.webp",
+  "source_size": [960, 1280],
+  "anchor": [0.487, 0.022],
+  "surface": {
+    "smoothing": 3,
+    "keyframes": { "25": [[0.283854, 0.727344], [0.586979, 0.695312], [0.606771, 0.789844], [0.299479, 0.824219]] },
+    "quads": [[[0.172155, 0.733881], [0.439154, 0.687144], [0.465312, 0.769095], [0.196325, 0.818331]], "…"]
+  }
+}
+```
+
+Ecken relativ zur Bildgröße, `anchor` in Flächen-Koordinaten ((0, 0) = erste, (1, 1) = dritte Ecke). Weitere Abschnitte (später Text und Look) bleiben beim Laden und Speichern erhalten.
+
 ---
 
 ## 6. Splash beim Programmstart, vor dem Hauptfenster
@@ -258,7 +289,7 @@ Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich;
 | `cache_all_frames` | `False` | alle dekodierten Frames im RAM halten |
 | `png_fps` / `png_buffer_frames` | `30` / `90` | nur PNG-Sequenzen |
 | `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1); mit Tracking-Datei ersetzt durch Punkt + Offset |
-| `follow_tracking` | `True` | `*.track.json` verwenden, falls vorhanden (Abschnitt 5) |
+| `follow_tracking` | `True` | `*.splash.json` bzw. `*.track.json` verwenden, falls vorhanden (Abschnitt 5) |
 | `text_alignment` | `AlignHCenter \| AlignTop` | welcher Punkt des Textblocks am Anker sitzt, und Ausrichtung der Zeilen |
 | `font_family` | `None` | `None` = Systemschrift |
 | `font_size_pt` / `bold` | `20` / `True` | Grundschrift |
@@ -283,7 +314,7 @@ SplashScreen(
     lines: Sequence[str] = (),          # Zusatzzeilen, z. B. "© 2026 …"
     link: SplashLink | None = None,
     animation: str | PathLike | None = None,
-    tracking: str | PathLike | None = None,   # None = <animation>.track.json, falls vorhanden
+    tracking: str | PathLike | None = None,   # None = <animation>.splash.json bzw. .track.json, falls vorhanden
     config: SplashConfig | None = None,
     parent: QWidget | None = None,
 )
@@ -302,7 +333,7 @@ Reihenfolge der Zeilen: Programmname, Version, `lines`, Link, Statuszeile.
 | Signal `link_activated(str)` | URL des angeklickten Links |
 | Signal `playback_finished()` | alle `loop_count` Durchläufe sind gespielt (nie bei `loop_count=0` oder Standbildern) |
 
-Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, `SourceError`, `TrackData`, `TrackError`, `load_track`, `save_track`, `sidecar_path`, `qt_splash.buildinfo`.
+Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, `SourceError`, `TrackData`, `TrackError`, `load_track`, `save_track`, `sidecar_path`, `SplashProject`, `SurfaceTrack`, `ProjectError`, `load_project`, `save_project`, `project_path`, `load_text_track`, `quad_point`, `qt_splash.buildinfo`.
 
 ---
 
@@ -353,6 +384,7 @@ Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools]"`):
 | Datei | Zweck |
 |---|---|
 | `track_editor.py` | Tracking-Editor (Abschnitt 5) |
+| `make_splash_project.py` | Splash-Projekt (Fläche, 4 Ecken) ohne GUI erzeugen (Abschnitt 5c) |
 | `tracking_core.py` | Tracking-Verfahren des Editors (ECC-Patch-Tracking, Glättung), ohne GUI |
 | `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP; Fortschritt pro encodiertem Frame mit Restzeit, abbrechbar |
 
