@@ -2,9 +2,9 @@
 
 Eine ``*.splash.json`` neben dem Medium (``splash.webp`` → ``splash.splash.json``)
 beschreibt pro Frame ein Viereck im Bild – z. B. die vier Schrauben eines
-Namensschilds – und weitere Abschnitte (Text, Look …), die das Splash Studio und
-der Build lesen. Zur Laufzeit braucht der Splash davon nur den Ankerpunkt für
-den Text; er wird hier ohne OpenCV oder numpy berechnet.
+Namensschilds – und weitere Abschnitte (Text, Look …), die SplashScreenStudio
+und der Build lesen. Zur Laufzeit braucht der Splash davon nur den Ankerpunkt
+für den Text; er wird hier ohne OpenCV oder numpy berechnet.
 
 Koordinaten: Punkte im Bild relativ zur Bildgröße (0..1). Punkte auf der Fläche
 in Flächen-Koordinaten (u, v), (0, 0) = erste Ecke, (1, 1) = dritte Ecke.

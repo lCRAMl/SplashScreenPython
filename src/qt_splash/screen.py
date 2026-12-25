@@ -74,7 +74,7 @@ class SplashScreen(QWidget):
     Dateien direkt an, ``SplashConfig(follow_tracking=False)`` schaltet es ab.
 
     Liegt neben dem Medium ein beim Build gerechnetes Overlay ``*.overlay.json``
-    (siehe ``qt_splash.bake``) und passt sein eingebrannter Text zu Name, Version,
+    (gerechnet mit SplashScreenStudio) und passt sein eingebrannter Text zu Name, Version,
     Zeilen und Link, steht der Text *auf* der Fläche: Das Overlay wird im selben
     Frame über das Video gelegt, eigener Text wird nicht gezeichnet (außer der
     Statuszeile), der Link bleibt über seine Fläche pro Frame klickbar.

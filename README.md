@@ -6,7 +6,7 @@ Animierter, transparenter Splash-Screen für PyQt6-Anwendungen.
 - Hintergrund: **animiertes WebP/GIF**, **Standbild** (PNG, JPG …) oder **Ordner mit PNG-Frames**, jeweils mit Alpha-Kanal
 - Programmname, Version, beliebige Zusatzzeilen und eine Statuszeile, schwarz mit weißer Kontur
 - **Klickbarer Link**, z. B. auf den Git-Commit, aus dem das Programm gebaut wurde
-- **Text folgt einer Fläche im Video** oder wird beim Build in sie gerechnet (Gravur, Druck, Prägung …), eingestellt und getestet im Splash Studio (`tools/splash_studio.py`)
+- **Text folgt einer Fläche im Video** oder steht, beim Build hineingerechnet, als Gravur, Druck oder Prägung auf ihr. Hergestellt werden solche Splash-Videos mit [SplashScreenStudio](https://github.com/lCRAMl/SplashScreenStudio); dieses Paket zeigt sie nur an.
 - Alle Einstellungen über `SplashConfig`; am Modul selbst muss nichts geändert werden
 - Bilder und Videos liegen **im Hauptprogramm**. Das Modul enthält keine Assets.
 
@@ -112,7 +112,7 @@ icon = resource_path("assets/icon.png")
 | einzelnes Bild (`.png`, `.jpg`, `.webp` …) | `StaticImageSource` | |
 | Ordner mit `*.png` | `PngSequenceSource` | natürlich sortiert (`2` vor `10`), `png_fps`, Dekodierung im Hintergrund |
 
-Animierte WebP-Dateien aus einer PNG-Sequenz erzeugt `tools/convert_png_sequence_to_webp.py` (benötigt Pillow: `pip install -e ".[tools]"`).
+Animierte WebP-Dateien aus einer PNG-Sequenz erzeugt [SplashScreenStudio](https://github.com/lCRAMl/SplashScreenStudio).
 
 **RAM:** Standardmäßig hält QMovie keine dekodierten Frames vor (`cache_all_frames=False`). Mit `True` belegt ein 960×960-WebP mit 145 Frames etwa 530 MB.
 
@@ -158,33 +158,11 @@ splash = SplashScreen("Gallery Downloader", version="0.41", link=link, animation
 
 ---
 
-## 5. Text im Video: Splash Studio
+## 5. Text im Video: Splash-Projekt und Overlay
 
-Der Text kann einer **Fläche** im Video folgen, z. B. dem Namensschild eines Pokals oder einer Karte in der Hand: vier Ecken pro Frame, die auch Drehung, Größe und Perspektive mitbringen. Beim Build lässt er sich außerdem **in** diese Fläche rechnen (Abschnitt 5d). Eingestellt wird alles im Splash Studio.
+Der Text kann einer **Fläche** im Video folgen, z. B. dem Namensschild eines Pokals oder einer Karte in der Hand: vier Ecken pro Frame, die auch Drehung, Größe und Perspektive mitbringen. Beim Build lässt er sich außerdem **in** diese Fläche rechnen, als Gravur, Druck, Prägung oder Heißfolie. Hergestellt werden Video, Splash-Projekt und Overlay mit [SplashScreenStudio](https://github.com/lCRAMl/SplashScreenStudio): PNG-Sequenz → WebP, Fläche festlegen und verfolgen, Schrift und Look einstellen, Splash testen, Overlay beim Build rechnen. Dieses Paket liest die Dateien nur und braucht dafür weiter nur PyQt6.
 
-### a) Splash Studio
-
-```powershell
-pip install -e ".[tools,bake]"       # OpenCV, numpy, scipy, Pillow – nur für die Werkzeuge
-python tools/splash_studio.py                                              # Medien aus assets/
-python tools/splash_studio.py assets/splashvid/meine_animation.webp --show # Splash gleich zeigen
-python tools/splash_studio.py --no-gui --message --auto-close 4000 --no-host   # nur der Splash, ohne Studio
-```
-
-Links die Medien aus `assets/` (oder per „Datei …“, „PNG-Ordner …“, Drag & Drop), in der Mitte der Frame mit Zeitleiste, rechts drei Tabs.
-
-**„Fläche“:** In einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, unten rechts, unten links), das Tracking läuft im Hintergrund. Gut sind kleine, kontrastreiche Punkte wie Schrauben oder Kartenecken. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke nachziehen, das wird ein Keyframe. Mausrad zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Laufzeit-Texts, Strg+S speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition (Abschnitt 5e).
-
-**„Text & Look“:** Das Studio misst die Fläche (Licht, Schärfe, Rauschen, Glanz) und schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor; hat das Projekt noch keinen Look, beginnt es mit diesen Vorschlägen. Die Frame-Ansicht zeigt den Text so, wie der Build ihn rechnet („Gerechneten Text zeigen“), für jeden Frame. Die Text-Zone ist ein Rechteck auf der Fläche, dessen Ecken sich im Bild ziehen lassen. Knöpfe springen zu den kritischen Frames (kleinste/größte Fläche, schnellste Bewegung, unschärfster, hellster, dunkelster); „Prüfen“ zeigt die kleinste Versalhöhe und die Verdeckung.
-
-**„Splash“:** alle Werte der `SplashConfig` (Laufzeit-Text, Ablauf und Durchläufe, Schließen, Fenster und Animation) und zwei Wege, den echten Splash zu zeigen:
-
-- **Splash zeigen (F5):** wie beim Start aus dem Quellcode. Der Text wird zur Laufzeit gezeichnet und folgt dem Anker auf der Fläche, mit dem aktuellen, auch ungespeicherten Stand.
-- **Testlauf wie AUTOBUILD (F6):** rechnet das Overlay mit dem eingestellten Text über denselben Weg wie der Build (`qt_splash.bake`) und zeigt den Splash damit. Die Dateien landen in einem Arbeitsordner unter `%TEMP%\qt_splash_studio`, nie neben dem Video; ein zweiter Testlauf mit gleichem Stand kommt aus dem Cache.
-
-Der Text (Name, Version, Zusatzzeile, Link-Text) ist in „Text & Look“ und „Splash“ derselbe und nur ein Beispiel; beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info. Eine leere Zusatzzeile steht für die Build-Zeit, „Aus Git“ holt Link-Text und URL vom aktuellen Commit. Die Medien-Infos zeigen Auflösung, Frames, Dauer pro Durchlauf, RAM-Bedarf und wohin der Laufzeit-Text gehört. „Config-Code kopieren“ legt `SplashConfig(…)` mit den geänderten Werten in die Zwischenablage. Meldungen von `qt_splash` (z. B. „Overlay ignoriert“) erscheinen im Log des Tabs.
-
-### b) Im Programm
+### a) Im Programm
 
 Nichts weiter zu tun: Liegt `splash.splash.json` neben `splash.webp`, folgt der Text automatisch der Fläche.
 
@@ -200,21 +178,9 @@ splash = SplashScreen(
 - **Abschalten:** `SplashConfig(follow_tracking=False)`. Dann gilt wieder `text_position`.
 - **Passt die Frame-Anzahl nicht zum Medium** (z. B. Video neu exportiert), wird die Datei mit einer Warnung ignoriert und der Text bleibt an `text_position`. Im Studio öffnen, prüfen, speichern.
 - **Laufzeit:** Pro Frame wird nur ein Punkt auf der Fläche nachgeschlagen, es kommen keine neuen Abhängigkeiten dazu.
-- **Mit Overlay vom Build** steht der Text auf der Fläche statt darüber (Abschnitt 5d).
-
-### c) Splash-Projekt `*.splash.json`
-
-Ohne GUI erzeugt ein Skript das Projekt:
-
-```powershell
-python tools/make_splash_project.py assets/splashvid/splash_ChristinaRicci.webp `
-    --frame 25 --corners 272.5,931 563.5,890 582.5,1011 287.5,1055
-```
-
-- **Ecken** in Pixeln, Reihenfolge oben links, oben rechts, unten rechts, unten links, im Frame `--frame` (ab 0). Gut geeignet sind kleine, kontrastreiche Punkte auf der Fläche, etwa Schrauben.
-- **Verfolgung:** Frame für Frame, gegen den Keyframe nachkorrigiert (keine Drift), verdeckte Ecken werden aus den drei sichtbaren geschätzt. Die Ausgabe nennt den schlechtesten Treffer je Ecke und unsichere Frames.
-- **Laufzeit-Text:** Der Anker des Textes liegt auf der Fläche (`anchor`, 0..1). Liegt schon eine `*.track.json` neben dem Video, übernimmt das Skript deren Textposition; sonst die Mitte oder `--anchor u,v`.
 - **Vorrang:** Liegen `splash.splash.json` und `splash.track.json` neben dem Medium, nimmt der Splash das Projekt. `tracking=` akzeptiert beide Formate.
+
+### b) Dateiformat `*.splash.json`
 
 ```json
 {
@@ -231,57 +197,20 @@ python tools/make_splash_project.py assets/splashvid/splash_ChristinaRicci.webp 
 }
 ```
 
-Ecken relativ zur Bildgröße, `anchor` in Flächen-Koordinaten ((0, 0) = erste, (1, 1) = dritte Ecke). Weitere Abschnitte (`text` und `look` aus dem Studio, `editor` für das Studio selbst) bleiben beim Laden und Speichern erhalten.
+Ecken relativ zur Bildgröße, `anchor` in Flächen-Koordinaten ((0, 0) = erste, (1, 1) = dritte Ecke): dort sitzt der Laufzeit-Text. Weitere Abschnitte (`text` und `look` für das Overlay, `editor` für das Studio) bleiben beim Laden und Speichern erhalten; zur Laufzeit liest der Splash sie nicht.
 
-### d) Text auf die Fläche rechnen (`qt_splash.bake`)
+### c) Overlay vom Build
 
-Statt den Text über das Video zu legen, kann er **in** die Fläche gerechnet werden, als Gravur, Druck, Prägung oder Heißfolie, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames. Gerechnet wird beim Build als Overlay; zur Laufzeit legt der Splash es nur über das Video und braucht dafür weiter nur PyQt6.
+Beim Build rechnet SplashScreenStudio den echten Text (aus der Build-Info) auf die Fläche und schreibt zwei Dateien neben das Video. Das große Video bleibt unverändert.
 
-```powershell
-pip install -e ".[bake]"                                   # numpy, OpenCV, Pillow
-python -m qt_splash.bake.preview assets/splashvid/splash_ChristinaRicci.splash.json
-python -m qt_splash.bake.preview projekt.splash.json --technique print --color "#2a1a0c" --save
-```
-
-Die Vorschau misst die Fläche über alle Frames, schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor, rechnet den Text in die kritischen Frames (kleinste und größte Fläche, schnellste Bewegung, unschärfster, hellster, dunkelster Frame) und schreibt ein Bild `<projekt>.preview.png`. `--save` speichert die Einstellungen im Projekt (Abschnitte `text` und `look`). Der Text ist ein Beispiel; beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info.
-
-| Technik | passt auf | Wirkung |
-|---|---|---|
-| `engrave` / `engrave_filled` | Metall, Stein | Rille mit Licht- und Schattenkante; gefüllt mit Lack |
-| `print` | Karton, Papier | Druckfarbe, Struktur und Licht der Fläche bleiben |
-| `deboss` / `emboss` | Karton, Leder | Prägung vertieft bzw. erhaben, ohne Farbe |
-| `foil` | Karton, dunkle Flächen | Heißfolie, glänzt mit dem Licht des Frames |
-
-**Gemessen pro Video:** die *saubere Fläche* (Median aller entzerrten Frames), daraus Licht pro Frame; Schärfe pro Frame über das Verhältnis feiner zu mittlerer Details (unabhängig von wandernden Spiegelungen) und daraus mit der Bewegung aus dem Track die Verwischung; Rauschen; Verdeckung durch Finger & Co. über den Farbton (auf glänzendem Metall standardmäßig aus, weil gespiegelte Haut wie ein Finger aussieht).
-
-**Schriften:** mitgeliefert unter der SIL Open Font License (Lizenz je Ordner in `src/qt_splash/bake/fonts/`): Cinzel, Marcellus, EB Garamond, Montserrat. Eine eigene Schrift geht als Pfad zu einer `.ttf`.
-
-**Overlay für den Build:** Beim Build wird der echte Text (aus der Build-Info) gerechnet und als kleines Overlay gespeichert. Das große Video bleibt unverändert.
-
-```powershell
-python -m qt_splash.bake assets/splashvid/splash_ChristinaRicci.splash.json --out build/assets/splashvid `
-    --name "API Image Generator" --version v2.9.7 --line "2026-12-21 21:01" --link "Commit 68dd390" `
-    --cache .splash_cache
-```
-
-```python
-from qt_splash.bake import TextContent
-from qt_splash.bake.overlay import bake_overlay
-
-result = bake_overlay(project_file, TextContent(name, version, (build_time,), f"Commit {commit}"), out_dir,
-                      cache_dir=cache_dir)         # BakeError, wenn etwas nicht passt
-```
-
-- **Dateien:** `splash.overlay.webp` (pro Frame nur die veränderten Pixel, deckend; sonst durchsichtig) und `splash.overlay.json` (Position und Fläche der Link-Zeile pro Frame, eingebrannter Text, Prüfschlüssel). Video + Overlay ergeben pixelgenau das gerechnete Bild.
-- **Cache:** Gleiches Video, gleiche Fläche, gleiche Einstellungen und gleicher Text werden nicht neu gerechnet, weder im Zielordner noch in `--cache` (überlebt geleerte Build-Ordner).
-- **Voraussetzung:** Das Projekt braucht gespeicherte Text- und Look-Einstellungen (Splash Studio, Tab „Text & Look“, oder `preview … --save`); sonst bricht der Build mit einer Meldung ab. Ausprobieren ohne Build: „Testlauf wie AUTOBUILD“ im Studio (Abschnitt 5a).
-- Beim Pokal-Video (145 Frames, 960×1280) dauert das Rechnen etwa 18 s; das Overlay hat 318×118 px und 3,3 MB.
+- `splash.overlay.webp`: pro Frame nur die veränderten Pixel, deckend; sonst durchsichtig. Video + Overlay ergeben pixelgenau das gerechnete Bild.
+- `splash.overlay.json`: Position des Overlays und Fläche der Link-Zeile pro Frame, eingebrannter Text, Prüfschlüssel.
 
 **Zur Laufzeit:** Liegt `splash.overlay.json` neben dem Video (bzw. `SplashScreen(..., overlay=pfad)`), legt der Splash das Overlay im selben Frame darüber und zeichnet keinen eigenen Text mehr; nur die Statuszeile (`set_message`) bleibt Laufzeit-Text. Der Link ist über seine Fläche pro Frame klickbar (Hand-Cursor), auch perspektivisch verzerrt und bei verkleinertem Splash. Das Overlay wird nur benutzt, wenn Frame-Anzahl, Videogröße und der eingebrannte Text (Name, Version, Zusatzzeilen, Link, Versions-Format) zu dem passen, was der Splash zeigen soll; sonst gibt es eine Warnung und der Text wird wie gewohnt gezeichnet. Beim Start aus dem Quellcode gibt es kein Overlay, also den gewohnten Laufzeit-Text. Abschalten: `SplashConfig(use_overlay=False)`.
 
-### e) Ältere `*.track.json` (ein Punkt statt einer Fläche)
+### d) Ältere `*.track.json` (ein Punkt statt einer Fläche)
 
-Vor dem Splash-Projekt folgte der Text einem einzelnen Bildpunkt, gespeichert in `*.track.json` (vom inzwischen entfernten Tracking-Editor). Der Splash liest solche Dateien weiter; liegt neben dem Medium auch ein Projekt, nimmt er das Projekt. Das Studio und `make_splash_project.py` übernehmen beim ersten Setzen der Fläche die Textposition aus der `.track.json` als Anker, damit der Text wie bisher steht.
+Vor dem Splash-Projekt folgte der Text einem einzelnen Bildpunkt, gespeichert in `*.track.json`. Der Splash liest solche Dateien weiter; liegt neben dem Medium auch ein Projekt, nimmt er das Projekt. SplashScreenStudio übernimmt beim ersten Setzen der Fläche die Textposition aus der `.track.json` als Anker, damit der Text wie bisher steht.
 
 ```json
 {
@@ -344,7 +273,7 @@ Alle Felder sind Keyword-Argumente mit Defaults. Die Klasse ist unveränderlich;
 | `png_fps` / `png_buffer_frames` | `30` / `90` | nur PNG-Sequenzen |
 | `text_position` | `(0.307, 0.455)` | Ankerpunkt des Textes, relativ zum Bild (0..1); mit Tracking-Datei ersetzt durch Punkt + Offset |
 | `follow_tracking` | `True` | `*.splash.json` bzw. `*.track.json` verwenden, falls vorhanden (Abschnitt 5) |
-| `use_overlay` | `True` | beim Build gerechneten Text (`*.overlay.json`) verwenden, falls vorhanden und passend (Abschnitt 5d) |
+| `use_overlay` | `True` | beim Build gerechneten Text (`*.overlay.json`) verwenden, falls vorhanden und passend (Abschnitt 5c) |
 | `text_alignment` | `AlignHCenter \| AlignTop` | welcher Punkt des Textblocks am Anker sitzt, und Ausrichtung der Zeilen |
 | `font_family` | `None` | `None` = Systemschrift |
 | `font_size_pt` / `bold` | `20` / `True` | Grundschrift |
@@ -421,21 +350,11 @@ Weitere Exporte: `SplashLink`, `SplashConfig`, `resource_path`, `app_base_dir`, 
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[test,tools]"
+pip install -e ".[test]"
 pytest
 ```
 
-Neue Splash-Bilder und -WebPs testet man im Splash Studio, Tab „Splash“ (Abschnitt 5a): Medium wählen, `SplashConfig` einstellen, F5.
-
-Werkzeuge unter `tools/` (brauchen `pip install -e ".[tools,bake]"`):
-
-| Datei | Zweck |
-|---|---|
-| `splash_studio.py` | Splash Studio: Fläche festlegen und verfolgen, Text und Look mit Vorschau, Splash testen – mit Laufzeit-Text oder wie nach AUTOBUILD (Abschnitt 5a) |
-| `make_splash_project.py` | Splash-Projekt (Fläche, 4 Ecken) ohne GUI erzeugen (Abschnitt 5c) |
-| `python -m qt_splash.bake.preview` | Text auf die Fläche rechnen, Vorschau und Vorschläge (Abschnitt 5d) |
-| `tracking_core.py` | Frames laden, Fläche verfolgen und glätten, ohne GUI (für Studio und `make_splash_project.py`) |
-| `convert_png_sequence_to_webp.py` | PNG-Sequenz → animiertes WebP; Fortschritt pro encodiertem Frame mit Restzeit, abbrechbar |
+Werkzeuge zum Herstellen von Splash-Videos (PNG → WebP, Fläche verfolgen, Text ins Video rechnen, Splash mit allen `SplashConfig`-Werten testen) liegen in [SplashScreenStudio](https://github.com/lCRAMl/SplashScreenStudio).
 
 **Release:** `__version__` in `src/qt_splash/__init__.py` erhöhen, `CHANGELOG.md` ergänzen, committen und taggen:
 

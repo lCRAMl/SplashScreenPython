@@ -1,6 +1,6 @@
 """Gerechnetes Overlay zur Laufzeit: Text, der beim Build auf die Fläche gerechnet wurde.
 
-Der Build (``qt_splash.bake``) schreibt neben das Video::
+Der Build (mit SplashScreenStudio, ``splash_studio.bake``) schreibt neben das Video::
 
     splash.overlay.webp   pro Frame die veränderten Pixel, sonst durchsichtig
     splash.overlay.json   Position und Link-Fläche pro Frame, eingebrannter Text

@@ -1,38 +1,62 @@
+"""Overlay zur Laufzeit. Das Overlay wird hier von Hand im Dateiformat gebaut; gerechnet
+wird es sonst beim Build von SplashScreenStudio (dort prüft ein Test beides zusammen)."""
+
 import json
 import logging
 
 import numpy as np
 import pytest
 
-pytest.importorskip("cv2")
 Image = pytest.importorskip("PIL.Image")
 
-from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtCore import QPointF, Qt  # noqa: E402
 from PyQt6.QtGui import QDesktopServices, QImage, QImageReader  # noqa: E402
 
-from qt_splash import OverlayError, SplashConfig, SplashLink, SplashScreen, load_overlay, overlay_path, save_project  # noqa: E402
-from qt_splash.bake import TextContent  # noqa: E402
-from qt_splash.bake.overlay import bake_overlay  # noqa: E402
-from qt_splash.bake.render import Look  # noqa: E402
-from qt_splash.bake.settings import with_settings  # noqa: E402
-from qt_splash.bake.text import TextSpec  # noqa: E402
-from qt_splash.overlay import OverlayFrames  # noqa: E402
-from test_bake import make_video  # noqa: E402
+from qt_splash import OverlayError, SplashConfig, SplashLink, SplashScreen, load_overlay, overlay_path  # noqa: E402
+from qt_splash.overlay import FORMAT, VERSION as FORMAT_VERSION, OverlayFrames  # noqa: E402
 
 NAME, VERSION, LINES = "API Image Generator", "v2.9.7", ["2026-12-21 21:01"]
 LINK = SplashLink("Commit 68dd390", "https://example.com/commit/68dd390")
 FAST = SplashConfig(intro_ms=0, settle_ms=0, fade_ms=0)
+SIZE, FRAMES, BOX = (320, 240), 8, (120, 40)
+
+
+def make_baked(folder):
+    """Goldene Platte, die nach rechts wandert, und ein Overlay mit „Schrift“ darauf, wie vom Build."""
+    rng = np.random.default_rng(5)
+    video_frames, overlay_frames, positions, links = [], [], [], []
+    glyphs = rng.random((BOX[1], BOX[0] + 2 * FRAMES)) > 0.7        # Muster, das pro Frame weiterrückt
+    for i in range(FRAMES):
+        frame = np.zeros((SIZE[1], SIZE[0], 4), np.uint8)
+        frame[..., :3], frame[..., 3] = (45, 45, 50), 255
+        x, y = 60 + 10 * i, 100 + 2 * i
+        plate = np.float32((205, 165, 80)) + rng.normal(0, 8, (BOX[1] + 40, BOX[0] + 40, 1))
+        frame[y - 20:y + BOX[1] + 20, x - 20:x + BOX[0] + 20, :3] = np.clip(plate, 0, 255).astype(np.uint8)
+        patch = np.zeros((BOX[1], BOX[0], 4), np.uint8)
+        mask = glyphs[:, 2 * i:2 * i + BOX[0]]
+        patch[mask] = (30, 20, 10, 255)
+        video_frames.append(Image.fromarray(frame, "RGBA"))
+        overlay_frames.append(Image.fromarray(patch, "RGBA"))
+        positions.append([x, y])
+        links.append([[x + 20, y + 26], [x + 100, y + 26], [x + 100, y + 38], [x + 20, y + 38]])
+    video = folder / "plate.webp"
+    for frames, path in ((video_frames, video), (overlay_frames, folder / "plate.overlay.webp")):
+        frames[0].save(path, save_all=True, append_images=frames[1:], duration=40, loop=0, lossless=True)
+    meta = {
+        "format": FORMAT, "version": FORMAT_VERSION, "media": video.name, "media_size": list(SIZE),
+        "frame_count": FRAMES, "overlay": "plate.overlay.webp", "box": list(BOX),
+        "positions": positions, "link": links, "key": "test",
+        "text": {"program_name": NAME, "version": VERSION, "lines": LINES, "link_text": LINK.text,
+                 "version_format": "Version {version}"},
+    }
+    overlay_path(video).write_text(json.dumps(meta), encoding="utf-8")
+    return video, positions
 
 
 @pytest.fixture
 def baked(qapp, tmp_path):  # noqa: ARG001
     """Video mit Overlay daneben – wie im Build."""
-    video, project, quads = make_video(tmp_path / "plate.webp", n=8)
-    project = with_settings(project, TextSpec(font="ebgaramond"), Look(technique="print", color="#20140a"))
-    project_file = save_project(project, tmp_path / "plate.splash.json")
-    content = TextContent(NAME, VERSION, tuple(LINES), LINK.text)
-    bake_overlay(project_file, content, tmp_path)
-    return video, quads
+    return make_baked(tmp_path)
 
 
 def _splash(video, **kwargs) -> SplashScreen:
@@ -156,7 +180,7 @@ def test_overlay_that_does_not_fit_is_ignored(qtbot, baked, caplog, change, mess
 
 
 def test_link_on_the_surface_is_clickable(qtbot, baked, monkeypatch):
-    video, quads = baked
+    video, _ = baked
     opened: list[str] = []
     monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url.toString()) or True))
     splash = _splash(video)
